@@ -9,11 +9,12 @@ Apple never supported Mac OS 9 on the FW800 MDD. Its USB ports are on a separate
 deep sleep, and Apple's stock OS 9 USB driver does not know how to handle this correctly. Sleep Assistant prepares the chip before the sleep so that it keeps its state, turns on USB remote wakeup
 so a key can wake the Mac, and checks the chip again at the wake before handing it back to Apple's driver.
 
-> **Status: 1.0.1. Its sleep and wake code, unchanged since 1.0, works on real hardware.** Tested on a Power Mac G4
+> **Status: 1.1. Its sleep and wake code for the FW800 MDD, unchanged since 1.0, works on real hardware.** Tested on a Power Mac G4
 > MDD FireWire 800 running Mac OS 9.2.2, with the
 > stock Mac OS ROM and with the USB 2.0 ROM from [MacOS9-USB2-EHCI](https://github.com/UnexpectedBomb/MacOS9-USB2-EHCI),
-> alongside AirPort Extreme, Bluetooth and the FireWire 800 fix. It is a hobby project, offered as-is; see
-> [Known issues](#known-issues).
+> alongside AirPort Extreme, Bluetooth and the FireWire 800 fix. 1.1 adds the 15-inch aluminum PowerBook G4 1.5 GHz
+> (PowerBook5,4), tested on that PowerBook; see [Compatible G4 Macs](#compatible-g4-macs). It is a hobby project,
+> offered as-is; see [Known issues](#known-issues).
 
 ## What it does
 
@@ -52,18 +53,26 @@ It can help a G4 only if:
 | Power Mac G4 MDD FireWire 800 (PowerMac3,6) | 7455 | yes | **tested, works** |
 | iMac G4 15-inch 1.0 GHz, 17- and 20-inch 1.25 GHz (2003, PowerMac6,3) | 7445 (7455 family) | yes | may work, **untested**: reports welcome |
 | AlBook G4 12-inch 867 MHz (PowerBook6,1), 17-inch 1.0 GHz (PowerBook5,1) | 7455 | no (USB 1.1) | nothing for it to do |
-| AlBook G4 (Sep 2003 onwards), iBook G4, eMac 1.25/1.42 GHz, Mac mini G4 | 7447, 7457 or 7447A | yes | **DO NOT USE** (below) |
+| AlBook G4 15-inch 1.5 GHz (PowerBook5,4) | 7447A | yes | **tested, works** with a patched ROM and CPU plug-in (below) |
+| AlBook G4 (Sep 2003 onwards, other models), iBook G4, eMac 1.25/1.42 GHz, Mac mini G4 | 7447, 7457 or 7447A | yes | **DO NOT USE** (below) |
 
 Mac OS 9's processor sleep code does not know the 7447, 7457 or 7447A. On those Macs, a sleep crashes (or Energy Saver
 reports missing software) before USB is ever involved; that is why the Mac Mini's OS 9 installer removes Energy Saver.
 Sleep Assistant cannot fix that (for now), so leave it out on those Macs. I am currently working on a sleep fix for the G4 Mini specifically, which I'm hoping will unlock many other G4 machines if successful. Stay tuned!
 
+The 15-inch aluminum PowerBook G4 1.5 GHz (PowerBook5,4) is the first of these to sleep. It never ran Mac OS 9
+officially: it boots it through a patched Mac OS ROM, and it sleeps only with a CPU plug-in patched for its 7447A.
+Neither is part of this project. With both installed, Sleep Assistant 1.1 does four things this PowerBook's sleep and
+wake need (a USB controller's clock, its graphics chip's and its CardBus bridge's settings, and its AGP link), and
+Special > Sleep works. Closing the lid does not put it to sleep, and neither does Energy Saver's idle sleep. Sleep
+Assistant does these four things on that model only; on every other Mac, 1.1 runs 1.0.1's sleep and wake code.
+
 ## Install
 
-1. Download `SleepAssistant_1.0.1.bin` from [Releases](../../releases) and expand it with StuffIt Expander. You get
+1. Download `SleepAssistant_1.1.bin` from [Releases](../../releases) and expand it with StuffIt Expander. You get
    one file, **Sleep Assistant**, with the Energy Saver icon.
-2. Check its Get Info: the version reads **1.0.1**.
-3. Drop it into the **Extensions** folder in the System Folder, and restart. Updating from 1.0: replace the old file
+2. Check its Get Info: the version reads **1.1**.
+3. Drop it into the **Extensions** folder in the System Folder, and restart. Updating from 1.0 or 1.0.1: replace the old file
    in the Extensions folder with the new one, and restart. Your existing log carries on; if it is over 10 MB, the
    first startup removes its oldest part.
 4. Sleep as usual. Wake it with a key on a USB keyboard, the power button, or (if allowed) a Bluetooth keyboard or
@@ -84,6 +93,9 @@ second copy stands down. To remove it, drag it out of the Extensions folder and 
 
 ## Versions
 
+- **1.1**: the 15-inch aluminum PowerBook G4 1.5 GHz (PowerBook5,4) sleeps and wakes with Special > Sleep, given its
+  patched Mac OS ROM and CPU plug-in (see [Compatible G4 Macs](#compatible-g4-macs)). On every other Mac, 1.1 reads
+  the model at startup, logs one line, and runs 1.0.1's sleep and wake code unchanged.
 - **1.0.1**: the log keeps itself under 10 MB by removing its oldest part (see above); 1.0's log had no limit.
   Nothing else changed: the sleep and wake code is 1.0's.
 - **1.0**: the first release.

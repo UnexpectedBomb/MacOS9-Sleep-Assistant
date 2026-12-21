@@ -99,6 +99,12 @@ if(UWAKE_QTEST_PRESET)      # QEMU only (mode A, uwake20): the simulated sleep r
     endif()
     target_compile_definitions(FW800USBWakeResident PRIVATE UWAKE_QTEST_PRESET=1)
 endif()
+if(UWAKE_QTEST_ALB)         # QEMU only (mode A, uwake28): the AlBook's pieces on QEMU's mac99 (the model not checked,
+    if(NOT UWAKE_QTEST OR NOT UWAKE_MODE STREQUAL "A")   # QEMU's VGA for the GPU, its config zeroed at the restore)
+        message(FATAL_ERROR "UWAKE_QTEST_ALB is a QEMU mode A build only")
+    endif()
+    target_compile_definitions(FW800USBWakeResident PRIVATE UWAKE_QTEST_ALB=1)
+endif()
 if(UWAKE_QTEST_PUMP)        # QEMU only (uwake21): a stand-in for the USB 2.0 driver's keepalive, a silent request every
     if(NOT UWAKE_QTEST)     # 2 s from the heartbeat in the quiet window, plus one marked request (the control)
         message(FATAL_ERROR "UWAKE_QTEST_PUMP is a QEMU build only")

@@ -72,6 +72,9 @@
 #if !defined(UWAKE_MODE_A) && !defined(UWAKE_MODE_B)
 #error "build with -DUWAKE_MODE_A or -DUWAKE_MODE_B"
 #endif
+#if defined(UWAKE_QTEST_ALB) && (!defined(UWAKE_QTEST) || !defined(UWAKE_MODE_A))
+#error "UWAKE_QTEST_ALB is a QEMU mode A build only (uwake28)"
+#endif
 
 #ifdef UWAKE_MODE_B
 #define kUwVer   "1.0d1"
@@ -83,9 +86,14 @@
    "1.0" only (usb_wake.r, as AirPort's releases do); the build stays visible in the log's banner.
    1.0.1 (user, 2026-11-23: "Just make one single log that will hold the most recent 10 MB worth of sleep-wake data"):
    uwake27A is 1.0's code plus the log cap (LogTrim, LogTrimAtBoundary and LogFlush below): one file, its oldest part
-   removed in place once it nears 10 MB. */
-#define kUwVer   "1.0.1"
-#define kUwTag   "uwake27A"
+   removed in place once it nears 10 MB.
+   1.1 (user, 2026-12-16: "Go to SA 1.1"; released 2026-12-20): uwake28A is 1.0.1's code plus, on a PowerBook5,4 (the
+   15-inch aluminum PowerBook G4, 1.5 GHz) only, the four pieces that its sleep and wake need (uwake28, above
+   RestoreHandler); every other Mac logs one line and runs 1.0.1's code. Tested on that PowerBook as 1.1d1 through every
+   sleep of its test runs since; the release changes only the version. (kUwMode below is unchanged: Lg cuts that line at
+   300 characters already, so uwake28 prints its own lines.) */
+#define kUwVer   "1.1"
+#define kUwTag   "uwake28A"
 #define kUwMode  "A, keep Apple's stack alive, as on KeyLargo: at the demand (250, after Apple's suspend) the NEC armed to keep its state (PME, D3hot), with remote wakeup on the keyboard's function (uwake11); at the wake D0 first, a restore only if it was lost, interrupts at 350; servers put away before every chosen or idle sleep (uwake12), except an idle sleep Mac OS refuses for sharing (uwake13); a visible EHCI that no driver runs no longer stops it (uwake19); a RUNNING EHCI is suspended and halted at the demand and resumed at the wake (uwake20); a silent Notification Manager request (no mark, icon, sound or text) no longer counts as activity (uwake21)"
 #endif
 
@@ -252,6 +260,7 @@ static const char *FmErrName(OSErr e)    /* the File Manager errors a trim can m
 /* TASK LEVEL: append the buffer to the file. Each boot appends a dated section, so the report of a wake that left no
    keyboard (written ~3 min after it, before the operator power-cycles) survives the restart; 1.0.1 keeps the file to
    kLogMax (above). Read from the LAST banner; delete the file before a test to start clean. */
+static OSErr gLogSyncErr = noErr;      /* uwake28: the last flush's FSClose, else its FlushVol (LogSync reads it) */
 static void LogFlush(void)
 {
     FSSpec sp; short ref; long n, eof; OSErr e;
@@ -267,8 +276,9 @@ static void LogFlush(void)
     }
     n = gLogLen;
     if (SetFPos(ref, fsFromStart, eof) == noErr && FSWrite(ref, &n, gLog) == noErr) gLogLen = 0;
-    FSClose(ref);
-    (void)FlushVol(NULL, gLogVRef);
+    e = FSClose(ref);
+    gLogSyncErr = FlushVol(NULL, gLogVRef);
+    if (e != noErr) gLogSyncErr = e;
 }
 
 static void Lg(const char *fmt, ...);
@@ -2382,6 +2392,2249 @@ static void KwEnable(void)                 /* 350 at the wake: Apple's level 0 h
     }
 }
 
+/* ============================================================== uwake28 (1.1): the AlBook, PowerBook5,4 only */
+/* Sleep Assistant 1.1 (user, 2026-12-16: "Go to SA 1.1"). On a PowerBook5,4 (the 15-inch aluminium PowerBook G4 with
+   the Mobility Radeon 9700), and only there, 1.1 does the four things Sleep Trace (a test extension written to find
+   what this PowerBook's sleep and wake need) does that they need, each proven on it in Sleep Trace's runs [measured].
+   Any other Mac reads its model at the first task-level pass, logs one line, and runs 1.0.1's code unchanged.
+   The rules, fixed before 1.1's first run (AlBook run 39):
+   1. usb@1A's "power managed" bit (Sleep Trace 1.1: run 13's sleep hung in usb@1A's clock-off; run 15's, the bit
+      cleared, completed). At the first task-level pass, or at the first sleep's put-away hook if no pass ran before
+      it: cleared with CompareAndSwap (self-tested first) only when exactly one "usb" power handler's node has an
+      AAPL,clock-id and the Registry walk shows no other, its driver is Apple's OHCI driver of the 10.2f1 build
+      (UimCheck, word by word), its globals' register base is BAR0's AAPL,address, the bit was set by that clock-id,
+      and the driver's clock-on byte is not 0 (Sleep Trace's rule when the CPU plug-in's books are not read: 1.1 does
+      not read them). Never set again: a restart does that. Found clear: nothing to do.
+   2. The GPU's config header (Sleep Trace 1.6: run 23 hung at the display driver's wake without it; run 24 got past it
+      with it). Read whole at the first pass (L) and at each sleep's put-away hook (B: no read failed, the ID as at
+      launch). At the wake, at the late look (WHERE, below): snapshot W and Sleep Trace's decision; in the reset state
+      (the ID as at launch, D0, no read failed, memory decode off) B's header goes back (L's if B's read failed): the
+      words 0x08 to 0x3C, then the command word, each written only where it differs, each read back.
+   3. The CardBus bridge, TI's PCI1510 (Sleep Trace 1.7: run 24 faulted at its driver's wake without it; run 25
+      finished with it). Its 17 words read at the first pass (L) and at each hook (B, the same rule). At the wake, in
+      the restore handler: Sleep Trace's guard (out of D0: D0, the PCI PM spec's 10 ms, the snapshot again), its
+      decision, and TI's word list put back, the command word last.
+      WHERE, for 2 and 3: the restore handler is the 4th in the wake round, after hw-clock and the two ATA managers,
+      before the CardBus driver's 11th, uni-north-agp's 13th and the display drivers' 14th and 15th [measured: run 38's
+      list; ListDrivers logs the order at every startup]. Sleep Trace put each back at its own driver's wake call.
+      3: the bridge already reads reset at the round's first driver [measured: run 38's survey], so the restore
+      handler puts it back; when it finds a state neither as at launch nor the reset state (kDecOther), the enable
+      handler (the 8th) looks again, still before the CardBus driver.
+      2: the GPU is on the AGP bus, and no run has read it in a wake before the display driver's call: Sleep Trace's
+      first read of it there was at the display driver's first wake call, after uni-north-agp's [read: DispMark;
+      measured: run 38's list]. (1.1d1's first design put it back in the restore handler; the second verification
+      pass found that rested on an inference, that config cycles on the AGP bus answer that early.) So the GPU goes
+      back at Sleep Trace's point: 1.1's third handler, the late look ("uwak-gpu", priority 2199: one below the display
+      drivers' 2200, above uni-north-agp's 2100 [measured: run 38's list]; NPM puts a new entry before the first one
+      with a greater priority [read: NativePowerMgrLib's InsertPowerHandlerInOrder]), installed at the first pass on
+      this model only, before the list is read. AlbOrder checks its place: only when it comes after our enable handler
+      and before the first display driver does the late look act. Otherwise the restore handler puts the GPU back, with
+      the enable handler's second look (the fallback, on the inference above), and the log says so.
+   4. The AGP link (Sleep Trace 2.3: in run 38 Nanosaur, Bugdom and Quake III drew after the wake with it alone, and the
+      user then played UT before a sleep and after its wake; OS 9's own AGP driver leaves the link off after every
+      wake). Its launch words and the launch rules at the first pass; after each wake, at the first task-level pass,
+      Sleep Trace's put-back exactly (the log on the disk before step 1 and after it, steps 2 and 3 at once, any failure
+      undone in OS 9's order for AGP off).
+   NOT carried: Sleep Trace's wake stub (it passed the wake on unchanged), the probe's early PMU 0xDF (OS 9 sends it
+   itself at the end of every wake), the wake-progress lights (off since 2.0), and the clock and pad put-backs (2.3 left
+   them as the wake leaves them, and 3D ran). The ported functions keep Sleep Trace's code (scripts/port-check.py
+   compares the two sources, string literals and comments aside); their log lines are this log's.
+   LEVELS: AlbWake runs in the wake's device loop, from three handlers (config cycles, one 10 ms DelayForHardware,
+   memory: no log, no File Manager, no Name Registry, no allocation; audit-levels.py, roots RestoreHandler,
+   EnableHandler, GpuLateHandler). The rest is task level: the first pass (AlbInstall, which also installs the late
+   look), the put-away hook (AlbAtSleep), the first pass after a wake (AlbAfterWake). A first sleep that comes before
+   any pass installs no late look (no handler is added inside HandleSleep): that boot uses the fallback.
+   QEMU (UWAKE_QTEST_ALB only): the model is not checked, QEMU's VGA (1234:1111) stands in for the GPU, and the
+   simulated cycle zeroes its config before the restore (run 23's W); there is no CardBus bridge, AGP or clock-id node. */
+#define kAlbModel   "PowerBook5,4"
+#define kAlbGpuVD   0x4E501002UL           /* the Mobility Radeon 9700 (RV360): config 0x00, device << 16 | vendor */
+#define kAlbQGpuVD  0x11111234UL           /* QEMU's VGA (UWAKE_QTEST_ALB only) */
+#define kAlbCbVD    0xAC56104CUL           /* TI's PCI1510 */
+#define kAlbLatePrio 2199UL                /* the late look: one below "display" (2200), above "uni-north-agp" (2100) */
+
+static Boolean       gAlbTried;            /* AlbInstall ran (the first pass, or a hook before any pass) */
+static Boolean       gAlbOn;               /* a PowerBook5,4 (or QEMU's test): the pieces below, as each one's line says */
+static Boolean       gAlbLate;             /* the late look is in the list after our enable handler and before the first
+                                              display driver: it puts the GPU back (else slots 0 and 1 do: AlbOrder) */
+static char          gAlbModel[48];
+static unsigned long gAlbVD;               /* the GPU's expected config 0x00 */
+static UInt32        gAlbSleeps;           /* put-away hooks that read B */
+static UInt32        gAlbWakeN, gAlbWakeLogged;   /* wakes AlbWake(0) saw; wakes AlbAfterWake reported */
+static Boolean       gAlbUsbOk;            /* usb@1A's bit cleared now, or found clear */
+
+/* Sleep Trace's line builder, which its ported code writes with: B clears the line, T, Tc, D, H and C4 append, Ln logs
+   it (Sleep Trace's Lg; its Sm, which also put the line in its window, logs it too). TASK LEVEL ONLY: D and H print
+   with snprintf, and Ln writes the log. */
+static char gAl[300];
+static void B(void)               { gAl[0] = 0; }
+static void T(const char *s)      { size_t n = strlen(gAl); strncat(gAl, s, sizeof gAl - 1 - n); }
+static void Tc(char c)            { char s[2]; s[0] = c; s[1] = 0; T(s); }
+static void D(long n)             { char b[16]; snprintf(b, sizeof b, "%ld", n); T(b); }
+static void H(unsigned long v, short digits)       /* exactly digits hex digits, the low ones (Sleep Trace's PStrCatHexN) */
+{
+    static const char hx[] = "0123456789ABCDEF";
+    size_t n = strlen(gAl);
+    short  i;
+    for (i = (short)((digits - 1) * 4); i >= 0; i -= 4)
+        if (n < sizeof gAl - 1) gAl[n++] = hx[(v >> i) & 0xF];
+    gAl[n] = 0;
+}
+static void Ln(void)              { Lg("%s", gAl); }
+static void LnText(const char *s) { Lg("%s", s); }
+static void C4(unsigned long v)
+{
+    char  s[7];
+    short i;
+    for (i = 0; i < 4; i++) {
+        unsigned char c = (unsigned char)(v >> (24 - 8 * i));
+        if (c < 0x20 || c > 0x7E) { T("0x"); H(v, 8); return; }
+        s[i + 1] = (char)c;
+    }
+    s[0] = '\'';
+    s[5] = '\'';
+    s[6] = 0;
+    T(s);
+}
+
+/* uwake28: the log on the disk now, for the AGP link's put-back (Sleep Trace's LogSync). TASK LEVEL. True only when
+   this flush wrote every byte waiting, closed the file and flushed its volume, each without an error. */
+static Boolean LogSync(void)
+{
+    if (gLogLen == 0) return gLogSyncErr == noErr;
+    gLogSyncErr = ioErr;                         /* LogFlush's early returns leave this */
+    LogFlush();
+    return gLogLen == 0 && gLogSyncErr == noErr;
+}
+
+/* Sleep Trace's small helpers. */
+static unsigned short RdW(unsigned long a) { return *(volatile unsigned short *)a; }
+static unsigned char RdB(unsigned long a) { return *(volatile unsigned char *)a; }
+static Boolean Readable(unsigned long a, unsigned long len) { return InRAM(a, len) || InROM(a, len); }
+static unsigned long gSysLo, gSysHi;      /* the System heap (SystemZone to its bkLim), set by AlbInstall */
+static Boolean InSysHeap(unsigned long a, unsigned long len)
+{
+    return a >= gSysLo && a + len >= a && a + len <= gSysHi;
+}
+static void FlushData(unsigned long a, unsigned long n)
+{
+    unsigned long p;
+    for (p = a & ~31UL; p < a + n; p += 32) __asm__ volatile ("dcbf 0,%0" : : "r" (p) : "memory");
+    __asm__ volatile ("sync" : : : "memory");
+}
+static void CatHex(char *s, unsigned long v, short digits)
+{
+    static const char hx[] = "0123456789ABCDEF";
+    size_t n = strlen(s);
+    short  i;
+    for (i = (short)((digits - 1) * 4); i >= 0; i -= 4) s[n++] = hx[(v >> i) & 0xF];
+    s[n] = 0;
+}
+static const char *Leaf(const char *path)
+{
+    const char *p = path, *l = path;
+    for (; *p; p++) if (*p == ':') l = p + 1;
+    return l;
+}
+
+/* A property's bytes, when it has 1 to cap of them. *size: its size, or -1 when the node has none. */
+static Boolean PropBytes(RegEntryID *id, const char *name, void *buf, long cap, long *size)
+{
+    RegPropertyValueSize sz = 0;
+    *size = -1;
+    if (RegistryPropertyGetSize(id, (RegPropertyName *)name, &sz) != noErr) return false;
+    *size = (long)sz;
+    if (sz == 0 || (long)sz > cap) return false;
+    if (RegistryPropertyGet(id, (RegPropertyName *)name, buf, &sz) != noErr) return false;
+    *size = (long)sz;
+    return true;
+}
+
+/* A PCI function's own node: a vendor-id, and a reg that begins with a config-space address (five words to an entry,
+   phys.hi's space code and register number 0). The AlBook's display heads carry the card's vendor-id and a one-word
+   reg, so they are not taken (Sleep Trace 1.5.1). */
+static Boolean IsPciFunction(RegEntryID *e, unsigned long *hi, long *regBytes, Boolean *hasVid)
+{
+    unsigned long reg[5 * 16], vid = 0;
+    long          n = -1, nv = -1;
+    Boolean       got;
+    reg[0] = 0xFFFFFFFFUL;
+    *hasVid = PropBytes(e, "vendor-id", &vid, 4, &nv) && nv == 4;
+    got = PropBytes(e, "reg", reg, (long)sizeof(reg), &n);
+    *regBytes = n;                              /* -1: no reg; over 320: its size, not read */
+    *hi = (got && n >= 4) ? reg[0] : 0;
+    return *hasVid && got && n >= 20 && n % 20 == 0 && (reg[0] & 0x030000FFUL) == 0;
+}
+
+/* A Registry entry's parent, as Gamma Fix and Conn Check find a head's card on the MDD (kRegIterParents). */
+static Boolean ParentOf(const RegEntryID *e, RegEntryID *parent)
+{
+    RegEntryIter cookie;
+    Boolean      done = false, ok = false;
+    RegistryEntryIDInit(parent);
+    if (RegistryEntryIterateCreate(&cookie) != noErr) return false;
+    if (RegistryEntryIterateSet(&cookie, e) == noErr &&
+        RegistryEntryIterate(&cookie, kRegIterParents, parent, &done) == noErr && !done)
+        ok = true;
+    RegistryEntryIterateDispose(&cookie);
+    if (!ok) RegistryEntryIDDispose(parent);
+    return ok;
+}
+
+static Boolean GetNodePath(const RegEntryID *id, char *path, short pathMax)
+{
+    RegPathNameSize sz = 0;
+    path[0] = 0;
+    if (RegistryEntryToPathSize((RegEntryID *)id, &sz) != noErr) return false;
+    if (sz == 0 || sz >= (RegPathNameSize)pathMax) return false;
+    memset(path, 0, (size_t)pathMax);
+    return (RegistryCStrEntryToPath((RegEntryID *)id, path, sz) == noErr);
+}
+
+static unsigned long SrvCfg(RegEntryID *e, unsigned long off, OSStatus *err)
+{
+    UInt32   v = 0;
+    OSStatus x = ExpMgrConfigReadLong(e, (LogicalAddress)off, &v);
+    if (x != noErr) { if (*err == noErr) *err = x; return 0xFFFFFFFFUL; }
+    return (unsigned long)v;
+}
+
+/* A function's power-management capability (its offset, 0 = none): type 2's pointer at 0x14, others' at
+ * 0x34, followed while the status word says there is a list. */
+static unsigned char PmCapOf(RegEntryID *e, unsigned long st, unsigned char type, OSStatus *err)
+{
+    unsigned long cap, h;
+    short         k;
+    if (st == 0xFFFFFFFFUL || !(st & 0x00100000UL)) return 0;
+    cap = SrvCfg(e, type == 2 ? 0x14UL : 0x34UL, err) & 0xFCUL;
+    for (k = 0; k < 16 && cap >= 0x40UL && cap < 0x100UL; k++) {
+        h = SrvCfg(e, cap, err);
+        if (h == 0xFFFFFFFFUL) return 0;
+        if ((h & 0xFFUL) == 0x01UL) return (unsigned char)cap;
+        cap = (h >> 8) & 0xFCUL;
+    }
+    return 0;
+}
+
+/* ---- the device power handlers (NativePowerMgrLib's globals G, pm_driverlist.c, decoded from the 10.2f1 build) ---- */
+#define kPmgrBaseLM    0x0D18UL     /* low memory: G                                              */
+#define kG_DevHandlers 0x308UL      /* device power-handler list, walked by RunSleepTableQueue     */
+/* A power-handler entry: an 88-byte copy of what the driver registered (CreatePowerHandler). */
+#define kE_Next        0UL
+#define kE_Handler     4UL
+#define kE_Flags       8UL
+#define kE_RefCon      12UL
+#define kE_Priority    16UL
+#define kE_RegID       20UL
+#define kE_RefNum      36UL
+#define kE_Type        40UL
+#define kE_Size        88UL
+#define kMaxDrivers    64
+typedef struct {
+    unsigned long elem;
+    short         num;           /* 1.. in the sleep walk's order; 0 = no handler, not called */
+    char          type[24];
+    char          leaf[48];
+} Drv;
+static Drv           gDrv[kMaxDrivers];
+static short         gDrvN = 0, gDrvCalled = 0;
+static unsigned long gG;
+
+/* Sleep Trace's ListDrivers. HandleSleepTableQueueElement recurses to the list's tail first, so a sleep calls the last
+ * entry first (driver 1) and the wake round the first entry first (the last number); it skips entries with a NULL
+ * handler. Logged at every startup, so the wake order the rules above count on is in every log. */
+static void ListDrivers(void)
+{
+    unsigned long e;
+    short         n = 0, k, i = 0;
+
+    LnText("");
+    LnText("  uwake28 the device power handlers (G+0x308), in the order the sleep's request and demand rounds call them");
+    LnText("    (the wake round walks the list from the other end: the last number first)");
+    if (!InSysHeap(gG, kG_DevHandlers + 4)) { LnText("  !! uwake28: G is not in the System heap: the drivers are not listed"); return; }
+    e = RdL(gG + kG_DevHandlers);
+    while (e != 0 && n < kMaxDrivers) {
+        if ((e & 1) || !InSysHeap(e, kE_Size)) {
+            B(); T("  !! uwake28: entry 0x"); H(e, 8); T(" is outside the System heap: the list is not followed further"); Ln();
+            break;
+        }
+        gDrv[n].elem = e;
+        n++;
+        e = RdL(e + kE_Next);
+    }
+    gDrvN = n;
+    for (k = n - 1; k >= 0; k--) {
+        unsigned long el = gDrv[k].elem, handler = RdL(el + kE_Handler);
+        RegEntryID    rid;
+        char          path[256];
+        short         c;
+        gDrv[k].num = 0;                      /* SA: AlbUsbAtSleep may list them again */
+        if (handler != 0) gDrv[k].num = ++i;
+        for (c = 0; c < (short)sizeof(gDrv[k].type) - 1; c++) {
+            unsigned char ch = RdB(el + kE_Type + (unsigned long)c);
+            if (ch == 0) break;
+            gDrv[k].type[c] = (ch >= 0x20 && ch <= 0x7E) ? (char)ch : '?';
+        }
+        gDrv[k].type[c] = 0;
+        BlockMoveData((Ptr)(el + kE_RegID), &rid, sizeof(rid));
+        if (!GetNodePath(&rid, path, (short)sizeof(path))) strcpy(path, "(no Registry path)");
+        strncpy(gDrv[k].leaf, Leaf(path), sizeof(gDrv[k].leaf) - 1);
+        gDrv[k].leaf[sizeof(gDrv[k].leaf) - 1] = 0;
+
+        B();
+        if (gDrv[k].num) { T("    driver "); D((long)gDrv[k].num); }
+        else T("    (NULL handler: never called)");
+        T("  \""); T(gDrv[k].type); T("\"  ");
+        T(path);
+        T("  entry 0x"); H(el, 8);
+        T(" handler 0x"); H(handler, 8);
+        T(" flags 0x"); H(RdL(el + kE_Flags), 4);
+        T(" priority "); D((long)RdL(el + kE_Priority));
+        T(" refNum "); D((long)(short)RdW(el + kE_RefNum));
+        Ln();
+    }
+    gDrvCalled = i;
+    B(); T("  uwake28 drivers: "); D(gDrvCalled); T(" with a power handler (list entries "); D(gDrvN); T(")"); Ln();
+}
+
+/* Where the wake round calls our three handlers and the drivers whose devices 2 and 3 put back, in this boot's list;
+ * and whether the late look acts (lateIn: it was added to the list): only after our enable handler and before the
+ * first display driver. */
+static void AlbOrder(Boolean lateIn)
+{
+    short k, rest = 0, en = 0, late = 0, cb = 0, agp = 0, disp = 0;
+    for (k = 0; k < gDrvN; k++) {
+        short pos;
+        if (gDrv[k].num == 0) continue;
+        pos = (short)(gDrvCalled - gDrv[k].num + 1);     /* the wake calls the last number first */
+        if (strcmp(gDrv[k].type, "uwak-restore") == 0) rest = pos;
+        else if (strcmp(gDrv[k].type, "uwak-enable") == 0) en = pos;
+        else if (strcmp(gDrv[k].type, "uwak-gpu") == 0) late = pos;
+        else if (strcmp(gDrv[k].type, "cardbus") == 0) cb = pos;
+        else if (strcmp(gDrv[k].type, "uni-north-agp") == 0) agp = pos;
+        else if (strcmp(gDrv[k].type, "display") == 0 && (disp == 0 || pos < disp)) disp = pos;
+    }
+    gAlbLate = lateIn && late != 0 && en != 0 && late > en &&
+#ifdef UWAKE_QTEST_ALB
+               (disp == 0 || late < disp);                   /* QEMU: its list may have no display driver */
+#else
+               disp != 0 && late < disp;
+#endif
+    Lg("  uwake28 the wake round (of %d): our restore handler %d, our enable handler %d, our late look %d; the CardBus "
+       "driver %d, uni-north-agp %d, the first display driver %d (0: none)%s", (int)gDrvCalled, (int)rest, (int)en,
+       (int)late, (int)cb, (int)agp, (int)disp, (rest == 0 || (cb && rest > cb) || (disp && rest > disp)) ?
+       ": !! our restore handler does NOT come before them" : "");
+    if (lateIn)
+        Lg("  uwake28 the late look %s", !gAlbLate ? "!! is NOT after our enable handler and before the first display "
+           "driver: it does nothing, and the restore handler puts the GPU back (the fallback)" :
+           (agp != 0 && late < agp) ? "acts (the GPU goes back there): before the first display driver, !! but before "
+           "uni-north-agp" : "acts (the GPU goes back there): after uni-north-agp, before the first display driver");
+}
+
+/* ---- 1: usb@1A's "power managed" bit (Sleep Trace 1.1) ---------------------------------------------------------- */
+/* Apple's OHCI driver: offsets in its data section ... */
+#define kUimTV        0x2F0UL      /* the power handler's TVector, as AddDevicePowerHandler is given it   */
+#define kUimTVWake    0x208UL      /* the wake handler's (PMEnqueueWakeHandler)                            */
+#define kUimTVIdle    0x2A8UL      /* the idle timer's                                                     */
+#define kUimToc       0x1FCUL      /* the TOC                                                              */
+#define kUimTocSlot   0x184UL      /* TOC-120, the handler's `lwz r31,-120(r2)`: holds &data[0x6D58]       */
+#define kUimGlobPtr   0x6D58UL     /* the globals pointer                                                  */
+#define kUimDataSize  0x70CCUL
+/* ... in its code section ... */
+#define kUimCodePower 0x5CB0UL
+#define kUimCodeWake  0x17E8UL
+#define kUimCodeIdle  0x541CUL
+#define kUimCodeSize  0x94BCUL
+/* ... and in its globals. */
+#define kUG_Quirks    20UL         /* its device-table row's quirks                                       */
+#define kUG_RegBase   24UL         /* the OHCI registers: the AAPL,address of the BAR0 entry              */
+#define kUG_Flags     1160UL
+#define kUG_ClockCli  1172UL       /* AAPL,clock-id's first half: the plug-in's client                     */
+#define kUG_ClockClk  1176UL       /* ... and its second: the clock                                       */
+#define kUG_PMCSR     1184UL       /* the PMCSR's config offset, when PCI power management set the bit    */
+#define kUG_ClockOn   1197UL       /* byte: 1 while the clock is on, as the driver sees it                */
+#define kUG_Size      1200UL
+#define kUimPowerMgd  0x10000000UL
+
+/* Its power handler's first words, and its sleep-demand code (+0xD0: flags +1160, test 0x10000000,
+ * level 2 or 1). */
+static const unsigned long kUimSigPower[5]  = { 0x7C0802A6UL, 0xBF01FFE0UL, 0x90010008UL, 0x9421FF30UL, 0x83E2FF88UL };
+static const unsigned long kUimSigDemand[6] = { 0x83DF0000UL, 0x807E0488UL, 0x546427FFUL, 0x41820018UL, 0x38800002UL, 0x7F63DB78UL };
+
+typedef struct {
+    short          num;            /* the power-down round's number                                    */
+    unsigned long  handler;        /* the entry's handler TVector                                      */
+    RegEntryID     id;             /* the node the driver registered its handler for                   */
+    char           name[24];       /* "usb@1A"                                                         */
+    unsigned long  regHi, vendor, device, rev;
+    long           clkSize;        /* AAPL,clock-id's size; -1 when the node has none                   */
+    unsigned long  clk[2];         /* its first eight bytes                                            */
+    Boolean        haveBar;
+    unsigned long  bar, aapl;      /* BAR0's assigned-addresses phys.lo, and the same entry's AAPL,address */
+    const char    *bad;            /* NULL: Apple's OHCI driver of the 10.2f1 build; otherwise what differs */
+    unsigned long  data, code, glob;
+    unsigned long  flagsBefore;    /* the flags word when this app cleared the bit (0: never cleared)  */
+    Boolean        cleared;        /* cleared by this app and not yet set again                        */
+} UsbH;
+
+#define kMaxUsb 8
+static UsbH  gUsb[kMaxUsb];
+static short gUsbN = 0, gUsbTarget = -1, gClockNodes = 0, gWalkHit = -1;
+static short gUsbClk = -1;          /* uwake28: the one clock-id instance UsbPlan accepted (cleared or found clear) */
+static long  gRegNodes = 0;
+
+/* The driver behind a power handler, checked against the 10.2f1 build word by word: NULL when it is that
+ * driver (data, code and glob are then set), otherwise what differs. */
+static const char *UimCheck(UsbH *u)
+{
+    unsigned long h = u->handler, data, code, g;
+    short         i;
+
+    if ((h & 3) || h < kUimTV || !InRAM(h - kUimTV, kUimDataSize)) return "no data section of that build's size fits under its TVector";
+    data = h - kUimTV;
+    code = RdL(h);
+    if ((code & 3) || code < kUimCodePower || !Readable(code - kUimCodePower, kUimCodeSize)) return "its code is not readable";
+    code -= kUimCodePower;
+    for (i = 0; i < 5; i++)
+        if (RdL(code + kUimCodePower + 4UL * (unsigned long)i) != kUimSigPower[i]) return "its handler does not begin as that build's does";
+    for (i = 0; i < 6; i++)
+        if (RdL(code + kUimCodePower + 0xD0UL + 4UL * (unsigned long)i) != kUimSigDemand[i]) return "its sleep-demand code is not that build's";
+    if (RdL(code + 0x5F4CUL) != 0x80A30488UL || RdL(code + 0x5F50UL) != 0x54A427FFUL || RdL(code + 0x62A0UL) != 0x81830488UL)
+        return "its level-change code is not that build's";
+    if (RdL(h + 4) != data + kUimToc || RdL(data + kUimTVWake + 4) != data + kUimToc || RdL(data + kUimTVIdle + 4) != data + kUimToc)
+        return "its TVectors' TOC is not that build's";
+    if (RdL(data + kUimTVWake) != code + kUimCodeWake || RdL(data + kUimTVIdle) != code + kUimCodeIdle)
+        return "its wake-handler and idle-timer TVectors are not that build's";
+    if (RdL(data + kUimTocSlot) != data + kUimGlobPtr) return "its globals slot (TOC-120) is not that build's";
+    g = RdL(data + kUimGlobPtr);
+    if (!InRAM(g, kUG_Size)) return "its globals pointer is not in RAM";
+    u->data = data;
+    u->code = code;
+    u->glob = g;
+    return NULL;
+}
+
+static void UsbOne(UsbH *u, const Drv *dv)
+{
+    unsigned long buf[40], aa[8];
+    long          sz, n, i, idx = -1;
+
+    memset(u, 0, sizeof(*u));
+    u->num     = dv->num;
+    u->handler = RdL(dv->elem + kE_Handler);
+    BlockMoveData((Ptr)(dv->elem + kE_RegID), &u->id, sizeof(u->id));
+    u->clkSize = -1;
+    if (PropBytes(&u->id, "name", buf, (long)sizeof(buf) - 1, &sz)) {
+        ((char *)buf)[sz] = 0;
+        strncpy(u->name, (char *)buf, 12);
+        u->name[12] = 0;
+    }
+    if (!u->name[0]) strcpy(u->name, "?");
+    if (PropBytes(&u->id, "reg", buf, (long)sizeof(buf), &sz) && sz >= 4) {
+        u->regHi = buf[0];
+        strcat(u->name, "@");
+        CatHex(u->name, (u->regHi >> 11) & 0x1FUL, 2);
+        if ((u->regHi >> 8) & 7UL) { strcat(u->name, ","); CatHex(u->name, (u->regHi >> 8) & 7UL, 1); }
+    }
+    if (PropBytes(&u->id, "vendor-id", buf, 4, &sz))   u->vendor = buf[0];
+    if (PropBytes(&u->id, "device-id", buf, 4, &sz))   u->device = buf[0];
+    if (PropBytes(&u->id, "revision-id", buf, 4, &sz)) u->rev    = buf[0];
+    if (PropBytes(&u->id, "AAPL,clock-id", buf, (long)sizeof(buf), &sz)) {
+        u->clkSize = sz;
+        if (sz >= 4) u->clk[0] = buf[0];
+        if (sz >= 8) u->clk[1] = buf[1];
+    } else if (sz > 0) u->clkSize = sz;
+    /* BAR0 as the driver finds it: the assigned-addresses entry for register 0x10 in memory space, and the
+     * AAPL,address word with the same index. */
+    if (PropBytes(&u->id, "assigned-addresses", buf, (long)sizeof(buf), &sz) && sz >= 20) {
+        n = sz / 20;
+        for (i = 0; i < n && idx < 0; i++)
+            if ((buf[5 * i] & 0xFFUL) == 0x10UL && (buf[5 * i] & 0x02000000UL)) { idx = i; u->bar = buf[5 * i + 2]; }
+    }
+    if (idx >= 0 && PropBytes(&u->id, "AAPL,address", aa, (long)sizeof(aa), &sz) && sz >= 4 * (idx + 1)) {
+        u->aapl    = aa[idx];
+        u->haveBar = true;
+    }
+    u->bad = UimCheck(u);
+}
+
+static void UsbGlobLine(const UsbH *u, const char *lead)
+{
+    unsigned long f = RdL(u->glob + kUG_Flags), base = RdL(u->glob + kUG_RegBase);
+    B(); T(lead); T(u->name); T(" globals 0x"); H(u->glob, 8); T(": flags 0x"); H(f, 8);
+    T((f & kUimPowerMgd) ? " (power managed 0x10000000 SET)" : " (power managed 0x10000000 clear)");
+    T(", quirks 0x"); H(RdL(u->glob + kUG_Quirks), 8);
+    T(", registers 0x"); H(base, 8);
+    if (u->haveBar) T(base == u->aapl ? " (= BAR0's AAPL,address)" : " (!! not BAR0's AAPL,address)");
+    T(", clock "); C4(RdL(u->glob + kUG_ClockCli)); T(" "); C4(RdL(u->glob + kUG_ClockClk));
+    T(", PMCSR offset 0x"); H(RdL(u->glob + kUG_PMCSR), 4);
+    T(", clock-on byte "); D((long)RdB(u->glob + kUG_ClockOn));
+    Ln();
+}
+
+static void UsbLog(const UsbH *u)
+{
+    long i;
+
+    B(); T("    driver "); D(u->num); T(" \"usb\": "); T(u->name); T(" (reg 0x"); H(u->regHi, 8); T("), ");
+    H(u->vendor, 4); T(":"); H(u->device, 4); T(" rev 0x"); H(u->rev, 2); T(", AAPL,clock-id ");
+    if (u->clkSize < 0) T("none");
+    else {
+        D(u->clkSize); T(" bytes \"");
+        for (i = 0; i < u->clkSize && i < 8; i++) {
+            unsigned char c = (unsigned char)(u->clk[i / 4] >> (24 - 8 * (i % 4)));
+            if (c >= 0x20 && c <= 0x7E) { char s[2]; s[0] = (char)c; s[1] = 0; T(s); } else { T("<"); H(c, 2); T(">"); }
+        }
+        T("\"");
+        if (u->clkSize > 8) { T(" and "); D(u->clkSize - 8); T(" more"); }
+    }
+    Ln();
+    B(); T("      BAR0 ");
+    if (u->haveBar) { T("0x"); H(u->bar, 8); T(", its AAPL,address 0x"); H(u->aapl, 8); }
+    else T("? (no memory BAR0 with an AAPL,address)");
+    T("; handler TVector 0x"); H(u->handler, 8);
+    if (u->bad) { T(": !! not Apple's OHCI driver of the 10.2f1 build: "); T(u->bad); Ln(); return; }
+    T(": data 0x"); H(u->data, 8); T(", code 0x"); H(u->code, 8); T(": Apple's OHCI driver, the 10.2f1 build (checked)");
+    Ln();
+    UsbGlobLine(u, "      ");
+}
+
+/* A cross-check from the other side: every "usb" node in the whole Registry with an AAPL,clock-id, and
+ * the power handler registered for it (gWalkHit). The walk is the one proven on the FW800 (memory
+ * reference_os9_nameregistry_iterate): RegistryEntryIterateCreate sets root + descendants, and every call
+ * passes kRegIterContinue. A walk that visits no node counts as failed (gClockNodes -1), never as "none". */
+static void UsbClockNodes(void)
+{
+    RegEntryIter         it;
+    RegEntryID           node;
+    Boolean              done = false;
+    RegPropertyValueSize sz;
+    unsigned long        buf[8], rbuf[40];
+    long                 n;
+    short                k, hit;
+    Boolean              byReg;
+    OSStatus             err;
+
+    gRegNodes = 0;
+    err = RegistryEntryIterateCreate(&it);
+    if (err != noErr) {
+        B(); T("    !! the Name Registry walk could not start (error "); D((long)err); T(")"); Ln();
+        gClockNodes = -1;
+        return;
+    }
+    for (;;) {
+        RegistryEntryIDInit(&node);
+        err = RegistryEntryIterate(&it, kRegIterContinue, &node, &done);
+        if (err != noErr || done) { RegistryEntryIDDispose(&node); break; }
+        gRegNodes++;
+        sz = 0;
+        if (RegistryPropertyGetSize(&node, (RegPropertyName *)"AAPL,clock-id", &sz) == noErr &&
+            PropBytes(&node, "name", buf, (long)sizeof(buf), &n) && n >= 3 && memcmp(buf, "usb", 3) == 0 &&
+            (n == 3 || ((char *)buf)[3] == 0)) {
+            gClockNodes++;
+            hit = -1;
+            byReg = false;
+            for (k = 0; k < gUsbN; k++) if (RegistryEntryIDCompare(&node, &gUsb[k].id)) hit = k;
+            /* A second way to the same answer, so that an ID comparison which says "no" for the same node
+             * cannot refuse the run: the first reg entry's phys.hi (bus, device, function). */
+            if (hit < 0 && PropBytes(&node, "reg", rbuf, (long)sizeof(rbuf), &n) && n >= 4)
+                for (k = 0; k < gUsbN; k++) if (gUsb[k].regHi != 0 && gUsb[k].regHi == rbuf[0]) { hit = k; byReg = true; }
+            B(); T("    the walk: a \"usb\" node with an AAPL,clock-id ("); D((long)sz); T(" bytes): ");
+            if (hit >= 0) {
+                T(gUsb[hit].name); T(", driver "); D(gUsb[hit].num);
+                if (byReg) T(" (matched by its reg; RegistryEntryIDCompare said no)");
+                gWalkHit = hit;
+            } else T("!! no \"usb\" power handler was registered for it");
+            Ln();
+        }
+        RegistryEntryIDDispose(&node);
+    }
+    RegistryEntryIterateDispose(&it);
+    B(); T("    the walk visited "); D(gRegNodes); T(" Registry nodes (it ended with error "); D((long)err); T(")");
+    if (gRegNodes == 0) { T(": !! none, so the walk failed"); gClockNodes = -1; }
+    else if (gClockNodes == 0) T(": no \"usb\" node has an AAPL,clock-id");
+    Ln();
+}
+
+/* After ListDrivers. */
+static void UsbList(void)
+{
+    short k;
+
+    LnText("");
+    LnText("  uwake28 usb: the \"usb\" power handlers, the node each one was registered for, and the driver behind it:");
+    for (k = gDrvN - 1; k >= 0 && gUsbN < kMaxUsb; k--) {      /* the round's order: driver 1 first */
+        if (gDrv[k].num == 0 || strcmp(gDrv[k].type, "usb") != 0) continue;
+        UsbOne(&gUsb[gUsbN], &gDrv[k]);
+        UsbLog(&gUsb[gUsbN]);
+        gUsbN++;
+    }
+    UsbClockNodes();
+    B(); T("  uwake28 usb: power handlers:");
+    if (gUsbN == 0) T(" none");
+    for (k = 0; k < gUsbN; k++) {
+        T(k ? ", " : " driver "); D(gUsb[k].num); T(" "); T(gUsb[k].name);
+        if (gUsb[k].bad) T(" (!! not Apple's 10.2f1 OHCI driver)");
+    }
+    Ln();
+}
+
+/* CompareAndSwap, proven on a word of this app's own before it touches the driver's: a wrong old value
+ * must answer false and leave the word alone; the right one must answer true and write. */
+static Boolean CasSelfTest(void)
+{
+    static volatile UInt32 w;
+    Boolean                r1, r2;
+    UInt32                 v1, v2;
+
+    w  = 0x1234567FUL;
+    r1 = CompareAndSwap(0x11111111UL, 0x22222222UL, (UInt32 *)&w);
+    v1 = w;
+    r2 = CompareAndSwap(0x1234567FUL, 0x1234567FUL & ~kUimPowerMgd, (UInt32 *)&w);
+    v2 = w;
+    B(); T("  uwake28 usb: CompareAndSwap self-test: a wrong old value answered "); D((long)r1); T(" and left 0x"); H(v1, 8);
+    T("; the right one answered "); D((long)r2); T(" and wrote 0x"); H(v2, 8);
+    if (!r1 && v1 == 0x1234567FUL && r2 && v2 == 0x0234567FUL) { T(": PASSED"); Ln(); return true; }
+    T(": !! FAILED: the bit is NOT cleared"); Ln();
+    return false;
+}
+
+/* Is there exactly one USB power handler whose own node has an AAPL,clock-id, is its driver the 10.2f1 build's, is its
+ * bit set, by that clock-id, with the clock on? Any "no" leaves the bit alone. Sleep Trace's UsbPlan, without the CPU
+ * plug-in's books: its rule when they are unknown (the driver's clock-on byte not 0) decides instead. The Registry walk
+ * only cross-checks: it refuses when it shows another or a second clock-id node, never because it found nothing. True,
+ * gUsbTarget -1: the bit is already clear (or, QEMU's test only, no clock-id node). True, gUsbTarget set: UsbApply
+ * clears it there. */
+static Boolean UsbPlan(void)
+{
+    UsbH         *u;
+    unsigned long f, cli, clk;
+    short         k, t = -1, nClk = 0, lastNum = 0;
+
+    gUsbTarget = -1;
+    for (k = 0; k < gUsbN; k++) if (gUsb[k].clkSize > 0) { nClk++; t = k; }
+#ifdef UWAKE_QTEST_ALB
+    if (nClk == 0 && gClockNodes <= 0) {
+        LnText("  uwake28 usb: QEMU test: no USB power handler's node has an AAPL,clock-id: no driver is changed");
+        return true;
+    }
+#endif
+    if (nClk != 1) {
+        B(); T("  !! uwake28 usb: "); D((long)nClk);
+        T(" USB power handlers' nodes have an AAPL,clock-id; this needs exactly one, usb@1A's: its bit is NOT cleared"); Ln();
+        return false;
+    }
+    if (gClockNodes > 1 || (gClockNodes == 1 && gWalkHit != t)) {
+        LnText("  !! uwake28 usb: the Registry walk shows another AAPL,clock-id node: the bit is NOT cleared");
+        return false;
+    }
+    u = &gUsb[t];
+    for (k = 0; k < gUsbN; k++) if (gUsb[k].num > lastNum) lastNum = gUsb[k].num;
+    B(); T("  uwake28 usb: "); T(u->name); T(" (the clock-id node) = driver "); D(u->num);
+    if (u->num == lastNum) T(", the last USB driver to power down (run 13 stopped at 17)");
+    else { T(", !! not the last USB driver to power down ("); D(lastNum); T(" is; run 13 stopped at 17)"); }
+    Ln();
+    if (u->bad) { B(); T("  !! uwake28 usb: "); T(u->name); T("'s driver: "); T(u->bad); T(": the bit is NOT cleared"); Ln(); return false; }
+    if (!u->haveBar || RdL(u->glob + kUG_RegBase) != u->aapl) {
+        B(); T("  !! uwake28 usb: "); T(u->name); T(": its driver instance's registers are not its BAR0: the bit is NOT cleared"); Ln();
+        return false;
+    }
+    f   = RdL(u->glob + kUG_Flags);
+    cli = RdL(u->glob + kUG_ClockCli);
+    clk = RdL(u->glob + kUG_ClockClk);
+    if (!(f & kUimPowerMgd)) {
+        B(); T("  uwake28 usb: "); T(u->name); T(": the power-managed bit is already clear (flags 0x"); H(f, 8);
+        T("): nothing to change (each sleep's hook looks again)"); Ln();
+        gUsbClk = t;
+        return true;
+    }
+    B(); T("  uwake28 usb: "); T(u->name); T(": bit SET by ");
+    if (cli != 0 && u->clkSize >= 8 && cli == u->clk[0] && clk == u->clk[1]) {
+        T("its clock-id "); C4(cli); T(" "); C4(clk);
+    } else if (cli == 0 && RdL(u->glob + kUG_PMCSR) != 0) {
+        T("PCI power management (PMCSR at 0x"); H(RdL(u->glob + kUG_PMCSR), 4); T(")");
+    } else {
+        T("!! neither its clock-id nor PCI power management (clock "); C4(cli); T(" "); C4(clk); T("): the bit is NOT cleared"); Ln();
+        return false;
+    }
+    T("; clock on: driver "); D((long)RdB(u->glob + kUG_ClockOn)); T(" (the CPU plug-in's books are not read)");
+    Ln();
+    if (RdB(u->glob + kUG_ClockOn) == 0) {
+        B(); T("  !! uwake28 usb: "); T(u->name); T("'s clock may be off now: the bit is NOT cleared (restart, then sleep)"); Ln();
+        return false;
+    }
+    gUsbTarget = t;
+    gUsbClk = t;
+    return true;
+}
+
+/* The bit cleared on the one instance UsbPlan accepted. */
+static Boolean UsbApply(void)
+{
+    UsbH         *u;
+    unsigned long a, old = 0, now;
+    short         tries;
+    Boolean       swapped = false;
+
+    if (gUsbTarget < 0) return true;                          /* nothing planned (already clear; QEMU) */
+    u = &gUsb[gUsbTarget];
+    a = u->glob + kUG_Flags;
+    for (tries = 0; tries < 1000 && !swapped; tries++) {
+        old = RdL(a);
+        if (!(old & kUimPowerMgd)) break;
+        swapped = CompareAndSwap((UInt32)old, (UInt32)(old & ~kUimPowerMgd), (UInt32 *)a);
+    }
+    now = RdL(a);
+    if (swapped) { u->cleared = true; u->flagsBefore = old; }
+    if (!swapped || (now & kUimPowerMgd)) {
+        B(); T("  !! uwake28 usb: "); T(u->name); T(": the power-managed bit did not clear (flags 0x"); H(now, 8); T(")"); Ln();
+        return false;
+    }
+    B(); T("=== uwake28 usb: "); T(u->name); T(": power-managed bit CLEARED (0x"); H(old, 8); T(" -> 0x"); H(now, 8); T("): it sleeps as the NECs do"); Ln();
+    return true;
+}
+
+/* TASK LEVEL: the whole of 1. True when the bit is clear now. */
+static Boolean AlbUsb(void)
+{
+    UsbList();
+    if (!UsbPlan()) return false;
+    if (gUsbTarget < 0) return true;
+    if (!CasSelfTest()) return false;
+    return UsbApply();
+}
+
+/* TASK LEVEL, at each sleep's hook, before the sleep queue: 1 again when it is not done, or when the bit has been set
+   again since (if 1.1's first pass came before the driver set it, or a wake ever sets it): run 13's hang otherwise.
+   One word read while it stays clear. */
+static void AlbUsbAtSleep(void)
+{
+    const UsbH   *u = gUsbClk >= 0 ? &gUsb[gUsbClk] : NULL;
+    unsigned long f;
+    if (gAlbUsbOk) {
+        if (u == NULL || u->bad || !InRAM(u->glob + kUG_Flags, 4)) return;   /* nothing to watch (QEMU: no clock-id) */
+        f = RdL(u->glob + kUG_Flags);
+        if (!(f & kUimPowerMgd)) return;
+        B(); T("  uwake28 usb at this sleep: "); T(u->name); T("'s power-managed bit is SET again (flags 0x"); H(f, 8);
+        T("): 1 runs again"); Ln();
+    } else LnText("  uwake28 usb at this sleep: usb@1A's bit was not cleared before: 1 runs again");
+    gUsbN = 0;
+    gClockNodes = 0;
+    gWalkHit = -1;
+    gUsbTarget = -1;
+    gUsbClk = -1;
+    ListDrivers();
+    gAlbUsbOk = AlbUsb();
+    Lg("  uwake28 usb at this sleep: usb@1A's bit %s", gAlbUsbOk ? "clear" : "!! NOT clear (the sleep may hang, as run 13's)");
+}
+
+/* ==== uwake28 host test: begin (scripts/host-test-alb.py compiles this part, the wake's device-loop code, on this Mac
+ * against model config spaces) ==== */
+/* ---- 2: the GPU's config header (Sleep Trace 1.6) ---------------------------------------------------------------- */
+#define kSn_HDR      0x00UL
+#define kSn_ID       0x04UL     /* config 0x00: device << 16 | vendor                                   */
+#define kSn_CMD      0x08UL     /* config 0x04: status << 16 | command                                  */
+#define kSn_BAR0     0x0CUL     /* config 0x10: the frame buffer                                        */
+#define kSn_BAR2     0x10UL     /* config 0x18: the registers                                           */
+#define kSn_PMCSR    0x14UL     /* config, the power-management capability + 4 (FFFFFFFF: none)        */
+#define kSn_AGPCMD   0x18UL     /* config, the AGP capability + 8 (FFFFFFFF: none)                      */
+#define kSnBytes     0x40UL
+#define kGateId      0x01       /* config 0x00 reads as at launch                                       */
+#define kGateDecode  0x02       /* memory decode on (command bit 1)                                     */
+#define kGateBar2    0x04       /* BAR2 as at launch                                                    */
+#define kGateD0      0x08       /* power state D0 (or no power-management capability)                  */
+#define kGateCfgErr  0x80       /* a config read returned an error (its word reads FFFFFFFF)            */
+/* The put-back block, 0x20 bytes. Its first word: 'P', the progress (1: deciding; 0x10 + i: writing word i, written
+ * BEFORE the write; 0x20: reading the written words back; 0xFF done; 0xFE decided, nothing written; 0xFD a config call
+ * failed, the command word not written), the decision (kDec_), and how many words were written. Bit i of each mask is
+ * the config word at offset 4i. */
+#define kRs_HDR      0x00UL
+#define kRs_DIFF     0x04UL     /* the words that differed from the saved header                          */
+#define kRs_WROTE    0x08UL     /* the words written, each write answering noErr                          */
+#define kRs_BAD      0x0CUL     /* the words that read back unequal after the writes, or failed to read    */
+#define kRs_ERR      0x10UL     /* the first error a config call answered, 0 if none                      */
+#define kRs_SRC      0x14UL     /* the header's source, 'B' or 'L', << 24 | the words where B's differs
+                                   from launch's (the command word's half and word 0x0C's low half only)   */
+#define kDecPutBack  1          /* the reset state (ID as at launch, D0, memory decode off): put back       */
+#define kDecIntact   2          /* the ID, decode and BAR2 as at launch: nothing to put back                */
+#define kDecOther    3          /* neither: left alone                                                      */
+#define kDecNoHeader 4          /* the reset state, and no header read whole at B or at launch              */
+#define kDecTestSkip 5          /* Sleep Trace's no-put-back test only: SA never asks for it (noRestore false) */
+#define kHdrWords    16
+
+static RegEntryID    gGpuId;
+static Boolean       gGpuFound = false;     /* its Registry entry, launch config and header L are known */
+static unsigned long gGpuIdL = 0, gGpuBar2L = 0;   /* launch values, the snapshots' gate             */
+static unsigned char gGpuPmOff = 0, gGpuAgpOff = 0; /* capability offsets; 0 = none                    */
+static OSStatus      gGpuCfgErr = noErr;
+static unsigned long gGpuHdrL[kHdrWords], gGpuHdrB[kHdrWords];
+static Boolean       gGpuHdrLOk = false, gGpuHdrBOk = false;
+static OSStatus      gGpuHdrLErr = noErr, gGpuHdrBErr = noErr;
+#ifdef UWAKE_QTEST_ALB                              /* (not compiled into any other build: no path can zero the GPU) */
+static Boolean       gGpuResetTest = false;         /* QEMU only (UWAKE_QTEST_ALB): run 23's W, made at the restore */
+static short         gResetTestN = 0;               /* QEMU only: the reset's words written, noErr      */
+static OSStatus      gResetTestErr = noErr;         /* and its first error                              */
+#endif
+/* SA's records of the wake (Sleep Trace kept them in its stub's page): W, the snapshot the decision reads; R, after a
+ * put-back; X, the put-back's block. [0] the restore handler, [1] the enable handler's second look, [2] the late look
+ * (right before the display driver: where the GPU goes back when gAlbLate). */
+#define kAlbSlots    3
+static Boolean       gAlbInWake;            /* this wake's records are open (slot 0 or the late look opened them) */
+static unsigned long gGpuW[kAlbSlots][kSnBytes / 4], gGpuR[kAlbSlots][kSnBytes / 4], gGpuX[kAlbSlots][8];
+static Boolean       gGpuSeen[kAlbSlots];
+
+static unsigned long GpuCfg(unsigned long off, unsigned char *gate)
+{
+    UInt32   v = 0;
+    OSStatus e = ExpMgrConfigReadLong(&gGpuId, (LogicalAddress)off, &v);
+    if (e != noErr) {
+        if (gGpuCfgErr == noErr) gGpuCfgErr = e;
+        *gate |= kGateCfgErr;
+        return 0xFFFFFFFFUL;
+    }
+    return (unsigned long)v;
+}
+
+static void SnWr(unsigned long s, unsigned long off, unsigned long v) { *(volatile unsigned long *)(s + off) = v; }
+
+static void SnStep(unsigned long s, unsigned char step)
+{
+    *(volatile unsigned char *)(s + 1) = step;
+    FlushData(s, kSnBytes);
+}
+
+/* One snapshot at s: the config words and the gate, as Sleep Trace's GpuSnapAt takes them; SA reads no GPU register
+ * (Sleep Trace's gGpuRegsOk false), so every snapshot ends at the gate (0xFE), as Sleep Trace's does for a GPU whose
+ * gate is not whole. Config space through the Expansion Manager, as this handler reads the NEC's. */
+static void GpuSnapAt(unsigned long s, unsigned char tag, unsigned long base)
+{
+    unsigned char gate = 0, step = 1;
+    unsigned long id, cmd, bar2, pm = 0xFFFFFFFFUL, agp = 0xFFFFFFFFUL, off;
+
+    (void)base;
+    *(volatile unsigned char *)(s + 0) = tag;
+    *(volatile unsigned char *)(s + 2) = 0;
+    *(volatile unsigned char *)(s + 3) = (unsigned char)(*(volatile unsigned char *)(s + 3) + 1);
+    for (off = kSn_ID; off < kSnBytes; off += 4) SnWr(s, off, 0);
+    SnStep(s, step++);                                      /* 1: the config reads are next */
+    id   = GpuCfg(0x00, &gate);  SnWr(s, kSn_ID, id);
+    cmd  = GpuCfg(0x04, &gate);  SnWr(s, kSn_CMD, cmd);
+    SnWr(s, kSn_BAR0, GpuCfg(0x10, &gate));
+    bar2 = GpuCfg(0x18, &gate);  SnWr(s, kSn_BAR2, bar2);
+    if (gGpuPmOff)  pm  = GpuCfg((unsigned long)gGpuPmOff + 4, &gate);
+    if (gGpuAgpOff) agp = GpuCfg((unsigned long)gGpuAgpOff + 8, &gate);
+    SnWr(s, kSn_PMCSR, pm);
+    SnWr(s, kSn_AGPCMD, agp);
+    if (id == gGpuIdL) gate |= kGateId;
+    if (cmd != 0xFFFFFFFFUL && (cmd & 0x0002UL)) gate |= kGateDecode;
+    if (bar2 != 0xFFFFFFFFUL && (bar2 & ~0xFUL) == (gGpuBar2L & ~0xFUL)) gate |= kGateBar2;
+    if (!gGpuPmOff || (pm != 0xFFFFFFFFUL && (pm & 3UL) == 0)) gate |= kGateD0;
+    *(volatile unsigned char *)(s + 2) = gate;
+    SnStep(s, step++);                                      /* 2: config read, the gate decided */
+    SnStep(s, 0xFE);                                        /* SA: no register read (Sleep Trace: "done without") */
+}
+
+/* The bits of word i that are put back and compared. The status half of word 1 is write-one-to-clear
+ * (written as 0 it changes nothing). Word 3's high half is the header type (read-only) and BIST, whose
+ * start bit must never be written as 1: a self-test. Word 0, the ID, is never written. */
+static unsigned long HdrMask(short i)
+{
+    return (i == 1 || i == 3) ? 0x0000FFFFUL : 0xFFFFFFFFUL;
+}
+
+/* The header into h, each word read through the Expansion Manager; FFFFFFFF where a read failed. Returns
+ * the first error, noErr when all 16 read. Config reads only: no wait, no loop past the 16 words. */
+static OSStatus GpuHdrRead(unsigned long *h)
+{
+    short    i;
+    OSStatus err = noErr;
+    for (i = 0; i < kHdrWords; i++) {
+        UInt32   v = 0;
+        OSStatus e = ExpMgrConfigReadLong(&gGpuId, (LogicalAddress)(4UL * (unsigned long)i), &v);
+        if (e != noErr && err == noErr) err = e;
+        h[i] = (e == noErr) ? (unsigned long)v : 0xFFFFFFFFUL;
+    }
+    return err;
+}
+
+static void RsWr(unsigned long blk, unsigned long off, unsigned long v) { *(volatile unsigned long *)(blk + off) = v; }
+
+static void RsStep(unsigned long blk, unsigned char step)
+{
+    *(volatile unsigned char *)(blk + 1) = step;
+    FlushData(blk, 0x20);
+}
+
+/* Puts the header hdr back into the GPU's config space, the progress and the answers into the block at
+ * blk. The FW800's way, proven there in two wake handlers: the words from 0x08 to 0x3C in order, then the
+ * command word last, so memory decode comes on only once every BAR is back. Linux's refinement: a word is
+ * written only when it differs (pci_restore_config_dword), and every written word is read back. A config
+ * call that fails stops it before the command word, so decode stays off on a header put back in part.
+ * Config cycles only: no wait, and no loop but the 15 words. Returns true when every word written read
+ * back equal and no call failed; the block keeps which. */
+static Boolean GpuPutBack(const unsigned long *hdr, unsigned long blk)
+{
+    static const short kOrder[15] = { 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 1 };
+    unsigned long diff = 0, wrote = 0, bad = 0;
+    OSStatus      e, err = noErr;
+    short         k, i, n = 0;
+
+    for (k = 0; k < 15; k++) {
+        UInt32        cur = 0;
+        unsigned long m;
+        i = kOrder[k];
+        m = HdrMask(i);
+        e = ExpMgrConfigReadLong(&gGpuId, (LogicalAddress)(4UL * (unsigned long)i), &cur);
+        if (e != noErr) { err = e; break; }
+        if (((unsigned long)cur & m) == (hdr[i] & m)) continue;
+        diff |= 1UL << i;
+        RsWr(blk, kRs_DIFF, diff);
+        RsStep(blk, (unsigned char)(0x10 + i));
+        e = ExpMgrConfigWriteLong(&gGpuId, (LogicalAddress)(4UL * (unsigned long)i), (UInt32)(hdr[i] & m));
+        if (e != noErr) { err = e; break; }
+        wrote |= 1UL << i;
+        n++;
+        RsWr(blk, kRs_WROTE, wrote);
+    }
+    RsWr(blk, kRs_DIFF, diff);
+    RsWr(blk, kRs_WROTE, wrote);
+    RsWr(blk, kRs_ERR, (unsigned long)err);
+    *(volatile unsigned char *)(blk + 3) = (unsigned char)n;
+    if (err != noErr) { RsStep(blk, 0xFD); return false; }
+    RsStep(blk, 0x20);
+    for (i = 1; i < kHdrWords; i++) {
+        UInt32 cur = 0;
+        if (!(wrote & (1UL << i))) continue;
+        e = ExpMgrConfigReadLong(&gGpuId, (LogicalAddress)(4UL * (unsigned long)i), &cur);
+        if (e != noErr) { if (err == noErr) err = e; bad |= 1UL << i; continue; }
+        if (((unsigned long)cur & HdrMask(i)) != (hdr[i] & HdrMask(i))) bad |= 1UL << i;
+    }
+    RsWr(blk, kRs_BAD, bad);
+    RsWr(blk, kRs_ERR, (unsigned long)err);
+    RsStep(blk, 0xFF);
+    return bad == 0 && err == noErr;
+}
+
+#ifdef UWAKE_QTEST_ALB
+/* QEMU only ("GPU Reset"): run 23's W made in QEMU's VGA, at the restore before its snapshot. Each word a
+ * reset clears is written 0: the command word first, so decode is off before any BAR moves; then the
+ * cache line and latency word, the six BARs, the ROM BAR and the interrupt line. QEMU's VGA has no power
+ * management, so the gate counts it in D0, as the AlBook's GPU read at W. */
+static void GpuResetForTest(void)
+{
+    static const short kZero[10] = { 1, 3, 4, 5, 6, 7, 8, 9, 12, 15 };
+    short k;
+    gResetTestN = 0;
+    gResetTestErr = noErr;
+    for (k = 0; k < 10; k++) {
+        OSStatus e = ExpMgrConfigWriteLong(&gGpuId, (LogicalAddress)(4UL * (unsigned long)kZero[k]), 0);
+        if (e != noErr) { if (gResetTestErr == noErr) gResetTestErr = e; continue; }
+        gResetTestN++;
+    }
+}
+#endif
+
+/* THE WAKE'S DEVICE LOOP: Sleep Trace's GpuAtFirstW, its records SA's (slot 0 the restore handler, 1 the enable
+ * handler's second look). The decision reads only W's snapshot:
+ *   the ID, decode and BAR2 as at launch (D0 or not: Jasper's own wake takes a GPU that kept its power
+ *     out of D2)                                                                   -> kDecIntact
+ *   stopped at the gate (FE), the ID as at launch, D0, no read failed, memory decode off (run 23's W:
+ *     gate 09, command 0000)                                                       -> kDecPutBack
+ *   anything else, e.g. decode on with BAR2 changed (someone else's map)          -> kDecOther */
+static void AlbGpuWake(short slot)
+{
+    unsigned long        w = (unsigned long)gGpuW[slot], x = (unsigned long)gGpuX[slot], cmd, srcBits = 0;
+    unsigned char        prog, gate, dec;
+    const unsigned long *hdr = NULL;
+    unsigned char        src = 0;
+    short                i;
+
+    gGpuSeen[slot] = true;
+    *(volatile unsigned char *)(x + 0) = 'P';
+    RsStep(x, 1);
+    GpuSnapAt(w, 'W', 0);
+    prog = *(volatile unsigned char *)(w + 1);
+    gate = *(volatile unsigned char *)(w + 2);
+    cmd  = *(volatile unsigned long *)(w + kSn_CMD);
+    if (gGpuHdrBOk)      { hdr = gGpuHdrB; src = 'B'; }
+    else if (gGpuHdrLOk) { hdr = gGpuHdrL; src = 'L'; }
+    if (gGpuHdrBOk && gGpuHdrLOk)
+        for (i = 0; i < kHdrWords; i++)
+            if ((gGpuHdrB[i] & HdrMask(i)) != (gGpuHdrL[i] & HdrMask(i))) srcBits |= 1UL << i;
+    RsWr(x, kRs_SRC, ((unsigned long)src << 24) | srcBits);
+    if ((gate & (kGateId | kGateDecode | kGateBar2 | kGateCfgErr)) == (kGateId | kGateDecode | kGateBar2))
+        dec = kDecIntact;
+    else if (prog == 0xFE && (gate & (kGateId | kGateD0 | kGateCfgErr)) == (kGateId | kGateD0) &&
+             cmd != 0xFFFFFFFFUL && !(cmd & 0x0002UL))
+        dec = (hdr == NULL) ? kDecNoHeader : kDecPutBack;
+    else
+        dec = kDecOther;
+    *(volatile unsigned char *)(x + 2) = dec;
+    if (dec != kDecPutBack) { RsStep(x, 0xFE); return; }
+    (void)GpuPutBack(hdr, x);                     /* its answer is in the block, which the log reads */
+    GpuSnapAt((unsigned long)gGpuR[slot], 'R', 0);
+}
+
+/* ---- 3: the CardBus bridge, TI's PCI1510 (Sleep Trace 1.7) -------------------------------------------------------- */
+/* A snapshot, 0x30 bytes: its first word as the GPU's (the tag, the progress, the gate, how many); config words. */
+#define kCs_ID        0x04UL   /* config 0x00                                                              */
+#define kCs_CMD       0x08UL   /* 0x04: status << 16 | command                                             */
+#define kCs_BAR0      0x0CUL   /* 0x10: the socket registers                                               */
+#define kCs_BUS       0x10UL   /* 0x18: CardBus latency, subordinate, CardBus and PCI bus numbers          */
+#define kCs_MW0       0x14UL   /* 0x1C: memory window 0's base                                             */
+#define kCs_BCTL      0x18UL   /* 0x3C: bridge control << 16 | interrupt pin << 8 | interrupt line          */
+#define kCs_SUB       0x1CUL   /* 0x40: subsystem IDs (TI: cleared only by a global reset)                  */
+#define kCs_PMCSR     0x20UL   /* the power-management capability + 4 (FFFFFFFF: none)                     */
+#define kCs_SYS       0x24UL   /* 0x80: TI system control                                                  */
+#define kCs_MFUNC     0x28UL   /* 0x8C: multifunction routing                                              */
+#define kCs_CTL       0x2CUL   /* 0x90: diagnostic << 24 | device control << 16 | card control << 8 | retry */
+#define kCsBytes      0x30UL
+#define kCsWords      11
+static const unsigned char kCsOff[kCsWords] = { 0x00, 0x04, 0x10, 0x18, 0x1C, 0x3C, 0x40, 0xFF, 0x80, 0x8C, 0x90 };
+#define kCgId         0x01     /* config 0x00 as at launch                                                 */
+#define kCgDecode     0x02     /* memory decode on                                                         */
+#define kCgBar0       0x04     /* BAR0 as at launch                                                        */
+#define kCgD0         0x08     /* D0, or no power-management capability                                    */
+#define kCgBus        0x10     /* 0x18 as at launch                                                        */
+#define kCgSub        0x20     /* 0x40 as at launch                                                        */
+#define kCgCfgErr     0x80     /* a config read failed (its word reads FFFFFFFF)                           */
+/* The guard's block, 0x20: 'P', the progress (1 deciding; 2 writing D0; 3 the 10 ms; 4 reading again;
+ * 0x10 + k writing word k, written BEFORE the write; 0x30 reading back; 0xFF done; 0xFE decided, nothing
+ * written; 0xFD a config call failed, the command word not written), the decision (kDec_), and the words
+ * written. Bit k of each mask is the word list's k-th word. */
+#define kPb_DIFF      0x04UL   /* the words that differed from the source (also when none is written)     */
+#define kPb_WROTE     0x08UL
+#define kPb_BAD       0x0CUL   /* written and read back unequal, or not read back                          */
+#define kPb_ERR       0x10UL   /* the first error a config call answered, 0 if none                        */
+#define kPb_SRC       0x14UL   /* 'B' or 'L' << 24 | the words where B's differs from launch's              */
+#define kPb_PMWAS     0x18UL   /* PMCSR before a D0 write; 0 when none was made                            */
+#define kPb_PMNOW     0x1CUL   /* and after it and the 10 ms                                               */
+
+static RegEntryID    gCbId;
+static Boolean       gCbFound = false;      /* the bridge, its launch config and its words L known          */
+static unsigned char gCbType = 2;           /* its header type                                              */
+static unsigned long gCbIdL = 0, gCbBar0L = 0, gCbBusL = 0, gCbSubL = 0;   /* launch values: the gate      */
+static unsigned char gCbPmOff = 0;          /* the power-management capability; 0 = none                    */
+static OSStatus      gCbCfgErr = noErr;     /* the first config read that failed, for the log               */
+static unsigned long gCbL[kCsBytes / 4];    /* the launch snapshot                                          */
+static unsigned long gCbW[2][kCsBytes / 4], gCbX[2][8];   /* SA's records of the wake: W and the block, per slot */
+static Boolean       gCbSeen[2];
+
+/* The words a put-back writes, in order, the command word last. cmp: the bits compared and read back (the
+ * read/write ones); clr: the bits written 0 whatever the source holds (write-one-to-clear flags, and TI's
+ * test bits that may only be written 0). TI PCI1510, SCPS071E section 4: */
+typedef struct { unsigned char off; unsigned long cmp, clr; } CbWord;
+#define kCbMaxWords 17
+static const CbWord kCbList2[kCbMaxWords] = {
+    { 0x18, 0xFFFFFFFFUL, 0 },              /* PCI, CardBus and subordinate bus numbers, CardBus latency     */
+    { 0x1C, 0xFFFFF000UL, 0 },              /* memory window 0: base, limit (4 KB: bits 11-0 read-only)      */
+    { 0x20, 0xFFFFF000UL, 0 },
+    { 0x24, 0xFFFFF000UL, 0 },              /* memory window 1                                               */
+    { 0x28, 0xFFFFF000UL, 0 },
+    { 0x2C, 0xFFFFFFFCUL, 0 },              /* I/O window 0: base (31-2), limit (15-2)                       */
+    { 0x30, 0x0000FFFCUL, 0 },
+    { 0x34, 0xFFFFFFFCUL, 0 },              /* I/O window 1                                                  */
+    { 0x38, 0x0000FFFCUL, 0 },
+    { 0x3C, 0x07EF00FFUL, 0 },              /* interrupt line; bridge control (15-11 and 4 read-only); the
+                                               pin is read-only                                              */
+    { 0x44, 0xFFFFFFFEUL, 0 },              /* the 16-bit legacy-mode base (bit 0 read-only)                 */
+    { 0x80, 0xCD7FC0FFUL, 0x02000000UL },   /* system control: 25 SMISTATUS write-1-to-clear; 29-28, 23,
+                                               13-8 read-only                                                */
+    { 0x8C, 0x0FFFFFFFUL, 0 },              /* MFUNC routing (MFUNC0 = INTA on this AlBook)                  */
+    { 0x90, 0xBFE6E6C0UL, 0x0009012AUL },   /* retry (5, 3, 1 write-1-to-clear), card control (0, IFG,
+                                               write-1-to-clear), device control (3 TEST and 0: write 0 only;
+                                               its INTMODE), diagnostic (6 read-only)                        */
+    { 0x10, 0xFFFFF000UL, 0 },              /* BAR0, the socket registers (4 KB)                             */
+    { 0x0C, 0x0000FFFFUL, 0 },              /* cache line size, latency timer                                */
+    { 0x04, 0x0000FFFFUL, 0xFFFF0000UL }    /* the command word, last: the status half is write-1-to-clear   */
+};
+static const CbWord *gCbList = kCbList2;
+static short         gCbN = kCbMaxWords;
+static unsigned long gCbSrcL[kCbMaxWords], gCbSrcB[kCbMaxWords];   /* the source, at launch and at B     */
+static Boolean       gCbSrcLOk = false, gCbSrcBOk = false;
+static OSStatus      gCbSrcLErr = noErr, gCbSrcBErr = noErr;
+
+static void CbStep(unsigned long blk, unsigned char step, unsigned long len)
+{
+    *(volatile unsigned char *)(blk + 1) = step;
+    FlushData(blk, len);
+}
+
+/* The list's words into out, FFFFFFFF where a read failed; the first error, noErr when all were read. */
+static OSStatus CbSrcRead(unsigned long *out)
+{
+    short    k;
+    OSStatus err = noErr;
+    for (k = 0; k < gCbN; k++) {
+        UInt32   v = 0;
+        OSStatus e = ExpMgrConfigReadLong(&gCbId, (LogicalAddress)(unsigned long)gCbList[k].off, &v);
+        if (e != noErr && err == noErr) err = e;
+        out[k] = (e == noErr) ? (unsigned long)v : 0xFFFFFFFFUL;
+    }
+    return err;
+}
+
+/* What differs from src, into the block, nothing written: the record of a decision that wrote nothing. */
+static void CbDiff(const unsigned long *src, unsigned long blk)
+{
+    unsigned long diff = 0;
+    short         k;
+    for (k = 0; k < gCbN; k++) {
+        UInt32 cur = 0;
+        if (ExpMgrConfigReadLong(&gCbId, (LogicalAddress)(unsigned long)gCbList[k].off, &cur) != noErr) continue;
+        if (((unsigned long)cur & gCbList[k].cmp) != (src[k] & gCbList[k].cmp)) diff |= 1UL << k;
+    }
+    SnWr(blk, kPb_DIFF, diff);
+}
+
+/* Puts src back, word by word in the list's order, the progress and the answers into the block at blk: a
+ * word only when its compared bits differ (Linux's pci_restore_config_dword), written with its clr bits 0,
+ * and every written word read back. A config call that fails stops it before the command word, so decode
+ * stays off on a bridge put back in part. Config cycles only: no wait, no loop but the list. True when
+ * every word written read back equal and no call failed. */
+static Boolean CbPutBack(const unsigned long *src, unsigned long blk)
+{
+    unsigned long diff = 0, wrote = 0, bad = 0;
+    OSStatus      e, err = noErr;
+    short         k, n = 0;
+
+    for (k = 0; k < gCbN; k++) {
+        const CbWord *w = &gCbList[k];
+        UInt32        cur = 0;
+        e = ExpMgrConfigReadLong(&gCbId, (LogicalAddress)(unsigned long)w->off, &cur);
+        if (e != noErr) { err = e; break; }
+        if (((unsigned long)cur & w->cmp) == (src[k] & w->cmp)) continue;
+        diff |= 1UL << k;
+        SnWr(blk, kPb_DIFF, diff);
+        CbStep(blk, (unsigned char)(0x10 + k), 0x20);
+        e = ExpMgrConfigWriteLong(&gCbId, (LogicalAddress)(unsigned long)w->off, (UInt32)(src[k] & ~w->clr));
+        if (e != noErr) { err = e; break; }
+        wrote |= 1UL << k;
+        n++;
+        SnWr(blk, kPb_WROTE, wrote);
+    }
+    SnWr(blk, kPb_DIFF, diff);
+    SnWr(blk, kPb_WROTE, wrote);
+    SnWr(blk, kPb_ERR, (unsigned long)err);
+    *(volatile unsigned char *)(blk + 3) = (unsigned char)n;
+    if (err != noErr) { CbStep(blk, 0xFD, 0x20); return false; }
+    CbStep(blk, 0x30, 0x20);
+    for (k = 0; k < gCbN; k++) {
+        UInt32 cur = 0;
+        if (!(wrote & (1UL << k))) continue;
+        e = ExpMgrConfigReadLong(&gCbId, (LogicalAddress)(unsigned long)gCbList[k].off, &cur);
+        if (e != noErr) { if (err == noErr) err = e; bad |= 1UL << k; continue; }
+        if (((unsigned long)cur & gCbList[k].cmp) != (src[k] & gCbList[k].cmp)) bad |= 1UL << k;
+    }
+    SnWr(blk, kPb_BAD, bad);
+    SnWr(blk, kPb_ERR, (unsigned long)err);
+    CbStep(blk, 0xFF, 0x20);
+    return bad == 0 && err == noErr;
+}
+
+/* The gate's first four bits from a snapshot's words. */
+static unsigned char CbGate(unsigned long id, unsigned long cmd, unsigned long bar0, unsigned long pm)
+{
+    unsigned char g = 0;
+    if (id == gCbIdL) g |= kCgId;
+    if (cmd != 0xFFFFFFFFUL && (cmd & 0x0002UL)) g |= kCgDecode;
+    if (bar0 != 0xFFFFFFFFUL && (bar0 & ~0xFUL) == (gCbBar0L & ~0xFUL)) g |= kCgBar0;
+    if (!gCbPmOff || (pm != 0xFFFFFFFFUL && (pm & 3UL) == 0)) g |= kCgD0;
+    return g;
+}
+
+/* The decision, from the snapshot's gate and command word (1.6's, with BAR0 for BAR2):
+ *   the ID, decode and BAR0 as at launch                                  -> kDecIntact
+ *   the ID as at launch, D0, no read failed, memory decode off (a reset)  -> kDecPutBack (kDecNoHeader with
+ *                                                                            no source)
+ *   anything else (not answering, another ID, decode on at another BAR0)  -> kDecOther, left alone */
+static unsigned char CbDecide(unsigned char gate, unsigned long cmd, Boolean haveSrc, Boolean noRestore)
+{
+    if ((gate & (kCgId | kCgDecode | kCgBar0 | kCgCfgErr)) == (kCgId | kCgDecode | kCgBar0)) return kDecIntact;
+    if ((gate & (kCgId | kCgD0 | kCgCfgErr)) == (kCgId | kCgD0) && cmd != 0xFFFFFFFFUL && !(cmd & 0x0002UL))
+        return !haveSrc ? kDecNoHeader : noRestore ? kDecTestSkip : kDecPutBack;
+    return kDecOther;
+}
+
+static unsigned long CbCfg(unsigned long off, unsigned char *gate)
+{
+    UInt32   v = 0;
+    OSStatus e = ExpMgrConfigReadLong(&gCbId, (LogicalAddress)off, &v);
+    if (e != noErr) {
+        if (gCbCfgErr == noErr) gCbCfgErr = e;
+        *gate |= kCgCfgErr;
+        return 0xFFFFFFFFUL;
+    }
+    return (unsigned long)v;
+}
+
+/* One snapshot at s: W, gCbL at launch, or B. Config reads only; each word cleared first, so a dump never
+ * shows an older snapshot's value. */
+static void CbSnapAt(unsigned long s, unsigned char tag)
+{
+    unsigned char gate = 0;
+    unsigned long v[kCsWords];
+    short         i;
+
+    *(volatile unsigned char *)(s + 0) = tag;
+    *(volatile unsigned char *)(s + 2) = 0;
+    *(volatile unsigned char *)(s + 3) = (unsigned char)(*(volatile unsigned char *)(s + 3) + 1);
+    for (i = 1; i <= kCsWords; i++) SnWr(s, 4UL * (unsigned long)i, 0);
+    CbStep(s, 1, kCsBytes);
+    for (i = 0; i < kCsWords; i++) {
+        if (kCsOff[i] == 0xFF) v[i] = gCbPmOff ? CbCfg((unsigned long)gCbPmOff + 4, &gate) : 0xFFFFFFFFUL;
+        else v[i] = CbCfg(kCsOff[i], &gate);
+        SnWr(s, 4UL * (unsigned long)(i + 1), v[i]);
+    }
+    gate |= CbGate(v[0], v[1], v[2], v[7]);
+    if (v[3] == gCbBusL) gate |= kCgBus;
+    if (v[6] == gCbSubL) gate |= kCgSub;
+    *(volatile unsigned char *)(s + 2) = gate;
+    CbStep(s, 0xFF, kCsBytes);
+}
+
+/* THE WAKE'S DEVICE LOOP: Sleep Trace's CbGuard before the driver's wake call (its W, PB1), its records SA's, and no
+ * socket read after it (that was only for Sleep Trace's log). */
+static void AlbCbWake(short slot)
+{
+    unsigned long        s = (unsigned long)gCbW[slot], x = (unsigned long)gCbX[slot], srcBits = 0;
+    unsigned char        gate, dec, srcTag = 0;
+    const unsigned long *src = NULL;
+    short                k;
+
+    gCbSeen[slot] = true;
+    *(volatile unsigned char *)(x + 0) = 'P';
+    CbStep(x, 1, 0x20);
+    CbSnapAt(s, 'W');
+    gate = *(volatile unsigned char *)(s + 2);
+    /* Out of D0, answering as at launch: D0 first (PME_Enable and the data select kept, PME_Status written 0
+     * so left as it is), then the PCI PM spec's 10 ms, then the snapshot again. */
+    if ((gate & (kCgId | kCgD0 | kCgCfgErr)) == kCgId) {
+        unsigned long pm = RdL(s + kCs_PMCSR);
+        OSStatus      e;
+        SnWr(x, kPb_PMWAS, pm);
+        CbStep(x, 2, 0x20);
+        e = ExpMgrConfigWriteWord(&gCbId, (LogicalAddress)((unsigned long)gCbPmOff + 4), (UInt16)(pm & 0x7F00UL));
+        if (e != noErr) SnWr(x, kPb_ERR, (unsigned long)e);
+        CbStep(x, 3, 0x20);
+        DelayMs(10);
+        CbStep(x, 4, 0x20);
+        CbSnapAt(s, 'W');
+        SnWr(x, kPb_PMNOW, RdL(s + kCs_PMCSR));
+        gate = *(volatile unsigned char *)(s + 2);
+    }
+    if (gCbSrcBOk)      { src = gCbSrcB; srcTag = 'B'; }
+    else if (gCbSrcLOk) { src = gCbSrcL; srcTag = 'L'; }
+    if (gCbSrcBOk && gCbSrcLOk)
+        for (k = 0; k < gCbN; k++)
+            if ((gCbSrcB[k] & gCbList[k].cmp) != (gCbSrcL[k] & gCbList[k].cmp)) srcBits |= 1UL << k;
+    SnWr(x, kPb_SRC, ((unsigned long)srcTag << 24) | srcBits);
+    dec = CbDecide(gate, RdL(s + kCs_CMD), src != NULL, false);
+    *(volatile unsigned char *)(x + 2) = dec;
+    if (dec == kDecPutBack) (void)CbPutBack(src, x);    /* its answer is in the block, which the log reads */
+    else {
+        if (src) CbDiff(src, x);
+        CbStep(x, 0xFE, 0x20);
+    }
+}
+
+/* THE WAKE'S DEVICE LOOP. A wake's records cleared and the wake counted: slot 0 opens every wake it runs in (once a
+ * sleep: the restore handler acts only after a demand); the late look opens it itself when slot 0 did not. */
+static void AlbOpenWake(void)
+{
+    short i, k;
+    for (i = 0; i < kAlbSlots; i++) {
+        gGpuSeen[i] = false;
+        for (k = 0; k < (short)(kSnBytes / 4); k++) gGpuW[i][k] = gGpuR[i][k] = 0;
+        for (k = 0; k < 8; k++) gGpuX[i][k] = 0;
+    }
+    for (i = 0; i < 2; i++) {
+        gCbSeen[i] = false;
+        for (k = 0; k < (short)(kCsBytes / 4); k++) gCbW[i][k] = 0;
+        for (k = 0; k < 8; k++) gCbX[i][k] = 0;
+    }
+    gAlbWakeN++;
+    gAlbInWake = true;
+}
+
+/* THE WAKE'S DEVICE LOOP, three handlers. Slot 0, the restore handler's wake (after the NEC functions): the CardBus
+ * bridge, and the GPU only when the late look is not in place (the fallback). Slot 1, the enable handler's: a second
+ * look only at a function slot 0 found neither as at launch nor reset (kDecOther). Slot 2, the late look's, right
+ * before the first display driver: the GPU, at Sleep Trace's point. Memory, config cycles and AlbCbWake's 10 ms only. */
+static void AlbWake(short slot)
+{
+    if (!gAlbOn) return;
+    if (slot == 0) {
+        AlbOpenWake();
+#ifdef UWAKE_QTEST_ALB
+        if (gGpuFound && gGpuResetTest) GpuResetForTest();   /* QEMU: run 23's W, made at the wake's first handler */
+#endif
+        if (gGpuFound && !gAlbLate) AlbGpuWake(0);
+        if (gCbFound) AlbCbWake(0);
+        return;
+    }
+    if (slot == 1) {
+        if (!gAlbInWake) return;
+        if (gGpuFound && gGpuSeen[0] && *(volatile unsigned char *)((unsigned long)gGpuX[0] + 2) == kDecOther) AlbGpuWake(1);
+        if (gCbFound && gCbSeen[0] && *(volatile unsigned char *)((unsigned long)gCbX[0] + 2) == kDecOther) AlbCbWake(1);
+        return;
+    }
+    if (!gAlbLate) return;
+    if (!gAlbInWake) AlbOpenWake();
+    gAlbInWake = false;
+    if (gGpuFound) AlbGpuWake(2);
+}
+/* ==== uwake28 host test: end ==== */
+
+/* ---- 4: the AGP link (Sleep Trace 2.2's, as 2.3 runs it: the AGP link alone) -------------------------------------- *
+ * Sleep Trace 2.2's head (sleep_trace.c) has the reasons in full. OS 9's own AGP driver ('ndrv' -16800, uni-north-agp)
+ * turns AGP on at both ends when it opens at start-up (func_14F0: func_11F8(1), then func_12A0(1)); at the sleep its
+ * func_12A0(0) turns it off, and its wake writes back AGP off, 2xRESET set; nothing turns it on again. So after the
+ * wake, at task level, the put-back does what func_12A0(1) does, with the launch values:
+ *   1. the GPU's AGP command as at launch, read back until as written (OS 9's loop; at most 1000 reads); then the log
+ *      put on the disk;
+ *   2. the bridge's AGP command as at launch, written until it reads back as written (Linux's loop in
+ *      uninorth_agp_enable: at most 1000 writes);
+ *   3. at once, nothing between: GART_CTRL's 2xRESET released as at launch (read, SynchronizeIO, write,
+ *      SynchronizeIO, as func_12A0(1) does), read back.
+ * Only if: the bridge is Apple's uni-north-agp (0x0034); every launch word was read and none reads 0xFFFFFFFF; at launch
+ * AGP is on at both ends at one valid rate and 2xRESET is clear; after the wake, read before the log's sync and the same
+ * again after it, AGP is off at both ends, each end is as at launch but for AGP and fast writes, GART_CTRL as at launch
+ * but for 2xRESET, GART_BASE and AGP_BASE as at launch. If a step does not read back as written, a config call fails,
+ * the log cannot go to the disk after step 1, or the three are not as at launch at the end, the steps made are undone
+ * at once in OS 9's own order for AGP off (the GPU's, the bridge's, then GART_CTRL), each to the word the wake left. */
+#define kAgpCmdRq     0xFF000000UL  /* the AGP command's request depth (Linux pci_regs.h PCI_AGP_COMMAND_RQ_MASK) */
+#define kAgpCmdSba    0x00000200UL  /* sideband addressing on (PCI_AGP_COMMAND_SBA)                               */
+#define kAgpCmdAgp    0x00000100UL  /* AGP on (PCI_AGP_COMMAND_AGP)                                                */
+#define kAgpCmd64     0x00000020UL  /* 64-bit addresses (PCI_AGP_COMMAND_64BIT)                                    */
+#define kAgpCmdFw     0x00000010UL  /* fast writes on (PCI_AGP_COMMAND_FW)                                         */
+#define kAgpCmdRate   0x00000007UL  /* the rate: 1x, 2x, 4x as bits 0-2 (PCI_AGP_COMMAND_RATE1/2/4); in AGP 3.0
+                                       mode 4x and 8x as 1 and 2 (Linux agp.h AGPSTAT3_4X, AGPSTAT3_8X)          */
+#define kAgpStat3     0x00000008UL  /* the status word's AGP 3.0 mode (Linux agp.h AGPSTAT_MODE_3_0)              */
+#define kAgpTries     1000          /* reads (the GPU's) or writes (the bridge's) until a word reads back as
+                                       written: OS 9's loops have no limit, Linux's bridge loop stops at 1000     */
+#define kUniNAgp2     0x0034106BUL  /* the AGP bridge's ID (config 0x00): Apple's uni-north-agp, Linux pci_ids.h
+                                       PCI_DEVICE_ID_APPLE_UNI_N_AGP2, the bridge OS 9's AGP driver runs here     */
+#define kCfgGartBase  0x8CUL        /* its GART_BASE, AGP_BASE and GART_CTRL (Linux uninorth.h UNI_N_CFG_*)      */
+#define kCfgAgpBase   0x90UL
+#define kCfgGartCtrl  0x94UL
+#define kGartInval    0x00000001UL  /* GART_CTRL's bits (uninorth.h UNI_N_CFG_GART_*)                           */
+#define kGartEnable   0x00000100UL
+#define kGart2xReset  0x00010000UL  /* the bridge's AGP 2x logic held in reset: OS 9 sets it once AGP is off at
+                                       both ends, and clears it once AGP is on at both (func_12A0)               */
+#define kGartDisSba   0x00020000UL
+#define kTsNone       0             /* not reached                                                               */
+#define kTsEqual      1             /* as at launch: nothing to put back                                         */
+#define kTsDone       2             /* put back, read back as at launch                                          */
+#define kTsBad        3             /* put back, NOT read back as at launch (then undone)                        */
+#define kTsShape      4             /* not touched: it differs from launch other than the rule puts back         */
+#define kTsGuard      5             /* not touched: a register the rule reads is not as the rule needs           */
+#define kTsNoL        6             /* not touched: not read at launch (or a word read 0xFFFFFFFF)               */
+#define kTsNoLog      7             /* not touched, or stopped and undone: the log could not be put on the disk  */
+#define kTsMoved      9             /* not touched: a word it reads changed while the log went to the disk      */
+#define kTsErr        10            /* a config call failed (anything written undone)                            */
+#define kTsNoAgp      11            /* no bridge with an AGP capability, or the GPU has none                     */
+#define kTsLive       12            /* not touched: an end's AGP on after the wake                               */
+#define kTsStep       15            /* a step not read back as written: undone                                   */
+#define kTsOffL       16            /* not on at both ends at launch: nothing to put back                        */
+#define kTsLaunch     17            /* not touched: a launch rule fails (AgpLaunch's lWhy)                       */
+#define kAwOk         0             /* AgpLaunch: every launch rule holds                                        */
+#define kAwNoAgp      1             /* no bridge with an AGP capability, or the GPU has none                     */
+#define kAwNotUniN    2             /* the bridge is not Apple's uni-north-agp: its GART registers not known     */
+#define kAwRead       3             /* a launch word not read, or read 0xFFFFFFFF                                */
+#define kAwOff        4             /* AGP not on at both ends                                                   */
+#define kAwRate       5             /* not one valid rate at both ends                                           */
+#define kAw2x         6             /* GART_CTRL's 2xRESET set at launch                                         */
+
+typedef struct {
+    unsigned long bl, gl, bsl, gsl;  /* at launch: the bridge's and the GPU's AGP command, and their status      */
+    unsigned long cl, gbl, abl;      /* at launch: the bridge's GART_CTRL, GART_BASE, AGP_BASE                    */
+    unsigned long bId;               /* the bridge's ID (config 0x00), read when it was found                     */
+    unsigned long bt, gt, ct, gbt, abt;  /* after the wake, before the log's sync                                 */
+    unsigned long bt2, gt2, ct2;     /* the bridge's and the GPU's command and GART_CTRL again after it           */
+    unsigned long g1, b2;            /* read back: 1 the GPU's command, 2 the bridge's                            */
+    unsigned long c3r, c3w, c3;      /* 3: GART_CTRL read just before, the word stored, read back                 */
+    unsigned long bf, gf, cf;        /* the three read at the end, when every step read back as written           */
+    unsigned long ub, ug, uc;        /* the three read after the undo, when there was one                         */
+    short         n1, n2;            /* 1's reads and 2's writes until as written                                 */
+    short         stop;              /* the step that did not read back as written (1-3; 4 the end); 0 none       */
+    short         step, errStep;     /* 0 the reads before, 1-3 the steps, 4 the reads at the end, 5 the undo;
+                                        the one in which the first config call failed                           */
+    unsigned char did, undid;        /* the steps written (bit 0 step 1, bit 1 step 2, bit 2 step 3), and undone  */
+    Boolean       c3In, c3Wr, c3Back;/* step 3: GART_CTRL read before, its store made, its read back made         */
+    Boolean       endIn;             /* the three read at the end (no config error)                              */
+    unsigned char lWhy;              /* AgpLaunch's verdict (kAw...)                                              */
+    unsigned char guard;             /* kTsGuard's reason: 1 a read gave 0xFFFFFFFF, 2 GART_CTRL, 3 the bases     */
+    unsigned char bOff, gOff;        /* the bridge's and the GPU's AGP capability (0: none)                      */
+    Boolean       lOk;               /* every launch rule holds                                                   */
+    Boolean       undoOk;            /* after the undo, the three read as the wake left them                      */
+    OSStatus      err, lErr, uErr;   /* the first config call that failed: after the wake, at launch, in the undo */
+    unsigned char st;
+} AgpRec;
+
+static RegEntryID gAgpBr;            /* the AGP bridge, found at the first pass                                   */
+static Boolean    gAgpBrIn = false;
+static AgpRec     gAgp;
+
+/* One config word; the first failed call's error kept, with the step it came in. FFFFFFFF when it failed. */
+static unsigned long AgpRd(AgpRec *a, RegEntryID *e, unsigned long off)
+{
+    UInt32   v = 0;
+    OSStatus x = ExpMgrConfigReadLong(e, (LogicalAddress)off, &v);
+    if (x != noErr) {
+        if (a->err == noErr) { a->err = x; a->errStep = a->step; }
+        return 0xFFFFFFFFUL;
+    }
+    return (unsigned long)v;
+}
+
+static Boolean AgpWr(AgpRec *a, RegEntryID *e, unsigned long off, unsigned long v)
+{
+    OSStatus x = ExpMgrConfigWriteLong(e, (LogicalAddress)off, (UInt32)v);
+    if (x != noErr) {
+        if (a->err == noErr) { a->err = x; a->errStep = a->step; }
+        return false;
+    }
+    return true;
+}
+
+/* An AGP command word written and read back until it reads as written, at most kAgpTries times: written again each
+ * time (again: the bridge, Linux's loop in uninorth_agp_enable), or written once and read again (the GPU, OS 9's
+ * loop in func_12A0). *n: the reads made. The last word read; FFFFFFFF, and a->err, when a call failed. */
+static unsigned long AgpCmdWr(AgpRec *a, RegEntryID *e, unsigned long off, unsigned long v, Boolean again, short *n)
+{
+    unsigned long r = 0xFFFFFFFFUL;
+    *n = 0;
+    while (*n < kAgpTries) {
+        if ((*n == 0 || again) && !AgpWr(a, e, off, v)) return 0xFFFFFFFFUL;
+        (*n)++;
+        r = AgpRd(a, e, off);
+        if (a->err != noErr) return 0xFFFFFFFFUL;
+        if (r == v) break;
+    }
+    return r;
+}
+
+/* GART_CTRL in words (uninorth.h's bits). */
+static void GartText(unsigned long v)
+{
+    unsigned long other = v & ~(kGartInval | kGartEnable | kGart2xReset | kGartDisSba);
+    if (v == 0xFFFFFFFFUL) { T("not read"); return; }
+    T(v & kGartEnable ? "GART on" : "GART OFF");
+    T(v & kGart2xReset ? ", 2xRESET SET (the AGP 2x logic held in reset)" : ", 2xRESET clear");
+    if (v & kGartInval) T(", INVAL set");
+    if (v & kGartDisSba) T(", DISSBADET set");
+    if (other) { T(", other bits 0x"); H(other, 8); }
+}
+
+/* One of the bridge's properties that OS 9's AGP driver reads or sets (func_12A0): a word, or absent. */
+static void AgpProp(const char *name)
+{
+    unsigned long v = 0;
+    long          n = -1;
+    T(name);
+    if (!gAgpBrIn) T(" -");
+    else if (PropBytes(&gAgpBr, name, &v, 4L, &n) && n == 4) { T(" 0x"); H(v, 8); }
+    else if (n < 0) T(" absent");
+    else { T(" (size "); D(n); T(")"); }
+}
+
+/* An AGP command word in words; stat, the same end's status word, says whether its rate is AGP 3.0's. */
+static void AgpCmdText(unsigned long v, unsigned long stat)
+{
+    unsigned long r = v & kAgpCmdRate;
+    if (v == 0xFFFFFFFFUL) { T("not read"); return; }
+    T(v & kAgpCmdAgp ? "AGP on" : "AGP OFF");
+    T(v & kAgpCmdFw ? ", fast writes on" : ", fast writes off");
+    T(v & kAgpCmdSba ? ", sideband on" : ", sideband off");
+    if (v & kAgpCmd64) T(", 64-bit");
+    if (stat != 0xFFFFFFFFUL && (stat & kAgpStat3)) {
+        if (r == 1) T(", 4x (AGP 3.0)");
+        else if (r == 2) T(", 8x (AGP 3.0)");
+        else { T(", rate bits 0x"); H(r, 1); T(" (AGP 3.0)"); }
+    } else {
+        if (r == 1) T(", 1x");
+        else if (r == 2) T(", 2x");
+        else if (r == 4) T(", 4x");
+        else { T(", rate bits 0x"); H(r, 1); }
+    }
+    T(", request depth "); D((long)((v & kAgpCmdRq) >> 24));
+}
+
+/* An AGP status word in words: what that end can do. */
+static void AgpStatText(unsigned long v)
+{
+    if (v == 0xFFFFFFFFUL) { T("not read"); return; }
+    T("request depth "); D((long)((v & kAgpCmdRq) >> 24));
+    T(v & kAgpCmdSba ? ", sideband" : ", no sideband");
+    T(v & kAgpCmdFw ? ", fast writes" : ", no fast writes");
+    if (v & kAgpCmd64) T(", 64-bit");
+    T(v & kAgpStat3 ? ", AGP 3.0 mode, rate bits 0x" : ", rate bits 0x"); H(v & kAgpCmdRate, 1);
+}
+
+/* The steps about to be made, before the first, each with the word it writes; and the undo. */
+static void AgpPlanLog(const AgpRec *a)
+{
+    unsigned long cw = (a->ct & ~kGart2xReset) | (a->cl & kGart2xReset);
+    LnText("  about to turn the AGP link on as OS 9's AGP driver does at start-up (func_12A0(1)), with the launch words:");
+    B(); T("    1: the GPU's AGP command 0x"); H(a->gt, 8); T(" -> 0x"); H(a->gl, 8);
+    T(", read back until as written (at most 1000 reads); then the log to the disk"); Ln();
+    B(); T("    2: the bridge's AGP command 0x"); H(a->bt, 8); T(" -> 0x"); H(a->bl, 8);
+    T(", written until it reads back so (at most 1000 writes), only if 1 did"); Ln();
+    B();
+    if (cw != a->ct) {
+        T("    3: at once, GART_CTRL 0x"); H(a->ct, 8); T(" -> 0x"); H(cw, 8);
+        T(" (2xRESET released; read, SynchronizeIO, write, SynchronizeIO), read back, only if 2 did");
+    } else { T("    3: GART_CTRL 0x"); H(a->ct, 8); T(": its 2xRESET already as at launch, nothing to store"); }
+    Ln();
+    B(); T("    if a step does not read back, or the three are not as at launch at the end: at once, the GPU's -> 0x");
+    H(a->gt, 8); T(", the bridge's -> 0x"); H(a->bt, 8); T(", GART_CTRL -> 0x"); H(a->ct, 8);
+    T(" (as the wake left them; OS 9's order for AGP off)"); Ln();
+}
+
+/* The bridge's command, the GPU's and GART_CTRL. */
+static void AgpRead3(AgpRec *a, unsigned long *b, unsigned long *g, unsigned long *c)
+{
+    *b = AgpRd(a, &gAgpBr, (unsigned long)a->bOff + 8UL);
+    *g = AgpRd(a, &gGpuId, (unsigned long)a->gOff + 8UL);
+    *c = AgpRd(a, &gAgpBr, kCfgGartCtrl);
+}
+
+/* The steps made undone at once, nothing logged before: in OS 9's own order for AGP off (func_12A0(0): the GPU's
+ * command, the bridge's, then GART_CTRL), each to the word the wake left. Each write's outcome is judged by the three
+ * reads after them all (undoOk), so the read-backs inside the loops are not kept: a read that fails gives
+ * 0xFFFFFFFF, which none of the three wake words is (guard 1), and a write that failed shows in them. The undo
+ * counts its own config errors from none (uErr, logged), so that an earlier one does not cut its loops short;
+ * a->err keeps the first. st: the outcome. */
+static void AgpUndo(AgpRec *a, unsigned char st)
+{
+    OSStatus e0 = a->err;
+    short    s0 = a->errStep, n;
+    a->err = noErr;
+    a->step = 5;
+    if (a->did & 1) { a->undid |= 1; (void)AgpCmdWr(a, &gGpuId, (unsigned long)a->gOff + 8UL, a->gt, false, &n); }
+    if (a->did & 2) { a->undid |= 2; (void)AgpCmdWr(a, &gAgpBr, (unsigned long)a->bOff + 8UL, a->bt, true, &n); }
+    if (a->did & 4) {
+        a->undid |= 4;
+        SynchronizeIO();
+        (void)AgpWr(a, &gAgpBr, kCfgGartCtrl, a->ct);
+        SynchronizeIO();
+    }
+    AgpRead3(a, &a->ub, &a->ug, &a->uc);
+    a->uErr = a->err;
+    a->undoOk = a->ub == a->bt && a->ug == a->gt && a->uc == a->ct;
+    if (e0 != noErr) { a->err = e0; a->errStep = s0; }
+    a->st = st;
+}
+
+/* The AGP link (the section's head says when each step is made, and why). */
+static void AgpPutBack(AgpRec *a)
+{
+    a->bt = a->gt = a->ct = a->gbt = a->abt = a->bt2 = a->gt2 = a->ct2 = 0xFFFFFFFFUL;
+    a->g1 = a->b2 = a->c3r = a->c3w = a->c3 = a->bf = a->gf = a->cf = a->ub = a->ug = a->uc = 0xFFFFFFFFUL;
+    a->n1 = a->n2 = 0;
+    a->stop = a->step = a->errStep = 0;
+    a->did = a->undid = a->guard = 0;
+    a->undoOk = a->c3In = a->c3Wr = a->c3Back = a->endIn = false;
+    a->err = a->uErr = noErr;
+    a->st = kTsNone;
+    if (!a->lOk) {
+        a->st = a->lWhy == kAwNoAgp ? kTsNoAgp : a->lWhy == kAwRead ? kTsNoL : a->lWhy == kAwOff ? kTsOffL : kTsLaunch;
+        return;
+    }
+    a->bt  = AgpRd(a, &gAgpBr, (unsigned long)a->bOff + 8UL);
+    a->gt  = AgpRd(a, &gGpuId, (unsigned long)a->gOff + 8UL);
+    a->ct  = AgpRd(a, &gAgpBr, kCfgGartCtrl);
+    a->gbt = AgpRd(a, &gAgpBr, kCfgGartBase);
+    a->abt = AgpRd(a, &gAgpBr, kCfgAgpBase);
+    if (a->err != noErr) { a->st = kTsErr; return; }
+    if (a->bt == 0xFFFFFFFFUL || a->gt == 0xFFFFFFFFUL || a->ct == 0xFFFFFFFFUL || a->gbt == 0xFFFFFFFFUL ||
+        a->abt == 0xFFFFFFFFUL)                                         { a->st = kTsGuard; a->guard = 1; return; }
+    if (a->bt == a->bl && a->gt == a->gl && a->ct == a->cl)              { a->st = kTsEqual; return; }
+    if ((a->bt | a->gt) & kAgpCmdAgp)                                   { a->st = kTsLive; return; }
+    if (((a->bt ^ a->bl) | (a->gt ^ a->gl)) & ~(kAgpCmdAgp | kAgpCmdFw)) { a->st = kTsShape; return; }
+    if ((a->ct ^ a->cl) & ~kGart2xReset)                                { a->st = kTsGuard; a->guard = 2; return; }
+    if (a->gbt != a->gbl || a->abt != a->abl)                           { a->st = kTsGuard; a->guard = 3; return; }
+    AgpPlanLog(a);
+    if (!LogSync()) { a->st = kTsNoLog; return; }
+    a->bt2 = AgpRd(a, &gAgpBr, (unsigned long)a->bOff + 8UL);
+    a->gt2 = AgpRd(a, &gGpuId, (unsigned long)a->gOff + 8UL);
+    a->ct2 = AgpRd(a, &gAgpBr, kCfgGartCtrl);
+    if (a->err != noErr) { a->st = kTsErr; return; }
+    if (a->bt2 != a->bt || a->gt2 != a->gt || a->ct2 != a->ct) { a->st = kTsMoved; return; }
+    a->step = 1;                                    /* 1: the GPU's, as func_12A0(1) */
+    a->did |= 1;
+    a->g1 = AgpCmdWr(a, &gGpuId, (unsigned long)a->gOff + 8UL, a->gl, false, &a->n1);
+    if (a->err != noErr) { AgpUndo(a, kTsErr); return; }
+    B(); T("  1: the GPU read back 0x"); H(a->g1, 8); T(" after "); D((long)a->n1); T(a->n1 == 1 ? " read (" : " reads (");
+    AgpCmdText(a->g1, a->gsl); T(a->g1 == a->gl ? "): as written" : "): !! NOT as written"); Ln();
+    if (a->g1 != a->gl) { a->stop = 1; AgpUndo(a, kTsStep); return; }
+    if (!LogSync()) { AgpUndo(a, kTsNoLog); return; }
+    a->step = 2;                                    /* 2 and 3: nothing between them, not even the log */
+    a->did |= 2;
+    a->b2 = AgpCmdWr(a, &gAgpBr, (unsigned long)a->bOff + 8UL, a->bl, true, &a->n2);
+    if (a->err != noErr) { AgpUndo(a, kTsErr); return; }
+    if (a->b2 != a->bl) { a->stop = 2; AgpUndo(a, kTsStep); return; }
+    a->step = 3;
+    a->c3r = AgpRd(a, &gAgpBr, kCfgGartCtrl);
+    if (a->err != noErr) { AgpUndo(a, kTsErr); return; }
+    a->c3In = true;
+    SynchronizeIO();
+    if (a->c3r != a->ct2) { a->stop = 3; AgpUndo(a, kTsStep); return; }
+    a->c3w = (a->c3r & ~kGart2xReset) | (a->cl & kGart2xReset);
+    a->c3 = a->c3r;
+    if (a->c3w != a->c3r) {
+        a->did |= 4;
+        if (!AgpWr(a, &gAgpBr, kCfgGartCtrl, a->c3w)) { SynchronizeIO(); AgpUndo(a, kTsErr); return; }
+        a->c3Wr = true;
+        SynchronizeIO();
+        a->c3 = AgpRd(a, &gAgpBr, kCfgGartCtrl);
+        if (a->err != noErr) { AgpUndo(a, kTsErr); return; }
+        a->c3Back = true;
+        if (a->c3 != a->c3w) { a->stop = 3; AgpUndo(a, kTsStep); return; }
+    }
+    a->step = 4;                                    /* the end: as at launch, or undone */
+    AgpRead3(a, &a->bf, &a->gf, &a->cf);
+    if (a->err != noErr) { AgpUndo(a, kTsErr); return; }
+    a->endIn = true;
+    if (a->bf != a->bl || a->gf != a->gl || a->cf != a->cl) { a->stop = 4; AgpUndo(a, kTsBad); return; }
+    a->st = kTsDone;
+}
+
+static const char *AgpStepText(short s)
+{
+    switch (s) {
+    case 0:  return "reading after the wake";
+    case 1:  return "at step 1, the GPU's command";
+    case 2:  return "at step 2, the bridge's command";
+    case 3:  return "at step 3, GART_CTRL";
+    case 4:  return "reading the three at the end";
+    default: return "in the undo";
+    }
+}
+
+/* AgpLaunch's verdict. */
+static const char *AgpWhyText(unsigned char w)
+{
+    switch (w) {
+    case kAwNoAgp:   return "no AGP bridge was found, or the GPU has no AGP capability";
+    case kAwNotUniN: return "the bridge is not Apple's uni-north-agp (0x0034), so its GART registers are not known";
+    case kAwRead:    return "a launch word was not read, or read 0xFFFFFFFF";
+    case kAwOff:     return "AGP was not on at both ends at launch";
+    case kAwRate:    return "the two ends did not run one valid rate at launch";
+    case kAw2x:      return "GART_CTRL's 2xRESET was set at launch";
+    default:         return "every launch rule holds";
+    }
+}
+
+/* The AGP link's lines after its put-back. */
+static void AgpLog(const AgpRec *a)
+{
+    B(); T("  uwake28 the AGP link: ");
+    switch (a->st) {
+    case kTsNoAgp:  T(!gAgpBrIn ? "!! not touched: no AGP bridge was found at launch"
+                      : !a->bOff ? "!! not touched: the bridge has no AGP capability"
+                      : "!! not touched: the GPU has no AGP capability"); break;
+    case kTsNoL:    T("!! not touched: "); T(AgpWhyText(a->lWhy));
+                    if (a->lErr != noErr) { T(" (error "); D((long)a->lErr); T(")"); }
+                    break;
+    case kTsOffL:   T("!! not touched: AGP was not on at both ends at launch, so nothing to put back"); break;
+    case kTsLaunch: T("!! not touched: "); T(AgpWhyText(a->lWhy)); break;
+    case kTsErr:    T("!! a config call failed (error "); D((long)a->err); T(", "); T(AgpStepText(a->errStep));
+                    T(a->did ? "): UNDONE (below)" : "): nothing written"); break;
+    case kTsGuard:  T(a->guard == 1 ? "!! not touched: a read after the wake gave 0xFFFFFFFF"
+                    : a->guard == 2 ? "!! not touched: GART_CTRL differs from launch beyond 2xRESET"
+                    : "!! not touched: GART_BASE or AGP_BASE not as at launch"); break;
+    case kTsEqual:  T("both ends and GART_CTRL as at launch, nothing to put back"); break;
+    case kTsLive:   T("!! not touched: an end's AGP is on after the wake, and not as at launch (logged only)"); break;
+    case kTsShape:  T("!! not touched: an end's AGP command differs from launch beyond AGP and fast writes"); break;
+    case kTsNoLog:  T(a->did ? "!! the log could not be put on the disk after step 1: UNDONE (below)"
+                             : "!! not touched: the log could not be put on the disk first"); break;
+    case kTsMoved:  T("!! not touched: an AGP command or GART_CTRL changed while the log went to the disk"); break;
+    case kTsStep:   T("!! step "); D((long)a->stop); T(" did not read back as written: UNDONE (below)"); break;
+    case kTsBad:    T("!! each step read back as written, but the three were not as at launch at the end: UNDONE (below)");
+                    break;
+    case kTsDone:   T("PUT BACK: both ends and GART_CTRL read as at launch"); break;
+    default:        T("!! not reached"); break;
+    }
+    Ln();
+    if (a->lOk) {                                   /* read after the wake */
+        B(); T("  after the wake, the bridge's AGP command 0x"); H(a->bt, 8); T(" ("); AgpCmdText(a->bt, a->bsl);
+        T("); at launch 0x"); H(a->bl, 8); Ln();
+        B(); T("  after the wake, the GPU's AGP command 0x"); H(a->gt, 8); T(" ("); AgpCmdText(a->gt, a->gsl);
+        T("); at launch 0x"); H(a->gl, 8); Ln();
+        B(); T("  after the wake, GART_CTRL 0x"); H(a->ct, 8); T(" ("); GartText(a->ct); T("); at launch 0x"); H(a->cl, 8); Ln();
+        B(); T("  after the wake, GART_BASE 0x"); H(a->gbt, 8); T(a->gbt == a->gbl ? " (as at launch)" : " !! (launch 0x");
+        if (a->gbt != a->gbl) { H(a->gbl, 8); T(")"); }
+        T(", AGP_BASE 0x"); H(a->abt, 8); T(a->abt == a->abl ? " (as at launch)" : " !! (launch 0x");
+        if (a->abt != a->abl) { H(a->abl, 8); T(")"); }
+        Ln();
+        B(); T("  the bridge's properties now (Sleep Assistant sets none): "); AgpProp("AGP_Enabled"); T(", ");
+        AgpProp("AGP_FastWrite_Enabled"); Ln();
+    }
+    if (a->st == kTsMoved) {
+        B(); T("  after the log's sync: the bridge 0x"); H(a->bt2, 8); T(" (bits 0x"); H(a->bt2 ^ a->bt, 8);
+        T(" changed), the GPU 0x"); H(a->gt2, 8); T(" (bits 0x"); H(a->gt2 ^ a->gt, 8); T(" changed), GART_CTRL 0x");
+        H(a->ct2, 8); T(" (bits 0x"); H(a->ct2 ^ a->ct, 8); T(" changed)"); Ln();
+    }
+    if (a->did & 2) {
+        B();
+        if (a->err != noErr && a->errStep == 2) {
+            T("  2: !! a config call failed in it, after "); D((long)a->n2); T(a->n2 == 1 ? " read back (above)" : " reads back (above)");
+        } else {
+            T("  2: the bridge read back 0x"); H(a->b2, 8); T(" after "); D((long)a->n2); T(a->n2 == 1 ? " write (" : " writes (");
+            AgpCmdText(a->b2, a->bsl); T(a->b2 == a->bl ? "): as written" : "): !! NOT as written");
+        }
+        Ln();
+    }
+    if (a->c3In) {
+        B(); T("  3: GART_CTRL read 0x"); H(a->c3r, 8);
+        if (a->c3r != a->ct2) T(" just before it: !! NOT as after the log's sync, so nothing stored");
+        else if (!(a->did & 4)) T(" just before it: its 2xRESET already as at launch, nothing stored");
+        else if (!a->c3Wr) { T(" just before it: !! its store of 0x"); H(a->c3w, 8); T(" failed (above)"); }
+        else if (!a->c3Back) { T(" just before it, stored 0x"); H(a->c3w, 8); T(": !! its read back failed (above)"); }
+        else {
+            T(" just before it, stored 0x"); H(a->c3w, 8); T(", read back 0x"); H(a->c3, 8); T(" ("); GartText(a->c3);
+            T(a->c3 == a->c3w ? "): as written" : "): !! NOT as written");
+        }
+        Ln();
+    }
+    if (a->endIn) {
+        B(); T("  at the end, the bridge 0x"); H(a->bf, 8); T(", the GPU 0x"); H(a->gf, 8); T(", GART_CTRL 0x"); H(a->cf, 8);
+        T(a->bf == a->bl && a->gf == a->gl && a->cf == a->cl ? ": as at launch" : ": !! NOT all as at launch"); Ln();
+    }
+    if (a->undid) {
+        B(); T("  undone at once (OS 9's order for AGP off: the GPU's, the bridge's, GART_CTRL), then read: the bridge 0x");
+        H(a->ub, 8); T(", the GPU 0x"); H(a->ug, 8); T(", GART_CTRL 0x"); H(a->uc, 8);
+        T(a->undoOk ? ": as the wake left them" : ": !! NOT as the wake left them: restart before 3D");
+        if (a->uErr != noErr) { T(" (a config call failed in the undo: error "); D((long)a->uErr); T(")"); }
+        Ln();
+    }
+    if (a->did) {
+        unsigned long b = a->undid ? a->ub : a->bf, g = a->undid ? a->ug : a->gf, c = a->undid ? a->uc : a->cf;
+        B(); T("    the bridge now: "); AgpCmdText(b, a->bsl); Ln();
+        B(); T("    the GPU now: "); AgpCmdText(g, a->gsl); Ln();
+        B(); T("    GART_CTRL now: "); GartText(c); Ln();
+    }
+}
+
+static unsigned char AgpCapOf(AgpRec *a, RegEntryID *e)
+{
+    unsigned long st = AgpRd(a, e, 0x04UL), cap, h;
+    short         k;
+    if (st == 0xFFFFFFFFUL || !(st & 0x00100000UL)) return 0;
+    cap = AgpRd(a, e, 0x34UL);
+    if (cap == 0xFFFFFFFFUL) return 0;
+    cap &= 0xFCUL;
+    for (k = 0; k < 16 && cap >= 0x40UL && cap < 0x100UL; k++) {
+        h = AgpRd(a, e, cap);
+        if (h == 0xFFFFFFFFUL) return 0;
+        if ((h & 0xFFUL) == 0x02UL) return (unsigned char)cap;
+        cap = (h >> 8) & 0xFCUL;
+    }
+    return 0;
+}
+
+/* One valid rate, the same at both ends: 4x or 8x (1 or 2) in AGP 3.0 mode (the GPU's status, bit 3), else 1x, 2x
+ * or 4x. */
+static Boolean AgpRateOk(const AgpRec *a)
+{
+    unsigned long r = a->gl & kAgpCmdRate;
+    if (r != (a->bl & kAgpCmdRate)) return false;
+    return (a->gsl & kAgpStat3) ? (r == 1UL || r == 2UL) : (r == 1UL || r == 2UL || r == 4UL);
+}
+
+/* At launch: both ends' AGP status and command and the bridge's GART_CTRL, GART_BASE and AGP_BASE, the words the
+ * put-back writes or checks; the launch rules (lWhy); their lines. */
+static void AgpLaunch(AgpRec *a)
+{
+    Boolean br = gAgpBrIn && a->bOff != 0, uni = br && a->bId == kUniNAgp2;
+    a->err = noErr;
+    a->step = 0;
+    a->bl = a->gl = a->bsl = a->gsl = a->cl = a->gbl = a->abl = 0xFFFFFFFFUL;
+    if (br) {
+        a->bsl = AgpRd(a, &gAgpBr, (unsigned long)a->bOff + 4UL);
+        a->bl  = AgpRd(a, &gAgpBr, (unsigned long)a->bOff + 8UL);
+    }
+    if (uni) {
+        a->cl  = AgpRd(a, &gAgpBr, kCfgGartCtrl);
+        a->gbl = AgpRd(a, &gAgpBr, kCfgGartBase);
+        a->abl = AgpRd(a, &gAgpBr, kCfgAgpBase);
+    }
+    if (a->gOff) {
+        a->gsl = AgpRd(a, &gGpuId, (unsigned long)a->gOff + 4UL);
+        a->gl  = AgpRd(a, &gGpuId, (unsigned long)a->gOff + 8UL);
+    }
+    a->lErr = a->err;
+    a->err = noErr;
+    if (!br || !a->gOff) a->lWhy = kAwNoAgp;
+    else if (!uni)       a->lWhy = kAwNotUniN;
+    else if (a->lErr != noErr || a->bl == 0xFFFFFFFFUL || a->gl == 0xFFFFFFFFUL || a->bsl == 0xFFFFFFFFUL ||
+             a->gsl == 0xFFFFFFFFUL || a->cl == 0xFFFFFFFFUL || a->gbl == 0xFFFFFFFFUL || a->abl == 0xFFFFFFFFUL)
+                         a->lWhy = kAwRead;
+    else if (!(a->bl & a->gl & kAgpCmdAgp)) a->lWhy = kAwOff;
+    else if (!AgpRateOk(a))                 a->lWhy = kAwRate;
+    else if (a->cl & kGart2xReset)          a->lWhy = kAw2x;
+    else                                    a->lWhy = kAwOk;
+    a->lOk = a->lWhy == kAwOk;
+    if (br) {
+        B(); T("    the bridge's AGP status 0x"); H(a->bsl, 8); T(" ("); AgpStatText(a->bsl); T(")"); Ln();
+        B(); T("    the bridge's AGP command 0x"); H(a->bl, 8); T(" ("); AgpCmdText(a->bl, a->bsl); T(")"); Ln();
+    }
+    if (uni) {
+        B(); T("    the bridge's GART_CTRL 0x"); H(a->cl, 8); T(" ("); GartText(a->cl); T("), GART_BASE 0x"); H(a->gbl, 8);
+        T(", AGP_BASE 0x"); H(a->abl, 8); Ln();
+        B(); T("    the bridge's properties: "); AgpProp("AGP_Enabled"); T(", "); AgpProp("AGP_FastWrite_Enabled"); T(", ");
+        AgpProp("AGP_SBA_Support"); Ln();
+        B(); T("    the bridge's properties: "); AgpProp("AGP_Transfer_Type"); T(", "); AgpProp("AGP_Depth"); T(", ");
+        AgpProp("AGP_4Gig_Enabled"); Ln();
+    }
+    if (a->gOff) {
+        B(); T("    the GPU's AGP status 0x"); H(a->gsl, 8); T(" ("); AgpStatText(a->gsl); T(")"); Ln();
+        B(); T("    the GPU's AGP command 0x"); H(a->gl, 8); T(" ("); AgpCmdText(a->gl, a->gsl); T(")"); Ln();
+    } else LnText("    !! the GPU has no AGP capability");
+    if (a->lErr != noErr) { B(); T("    !! a config read failed (error "); D((long)a->lErr); T(")"); Ln(); }
+    B(); T("    the launch rules: "); T(AgpWhyText(a->lWhy)); Ln();
+    B();
+    if (a->lOk) {
+        T("  uwake28 AGP at launch: bridge 0x"); H(a->bl, 8); T(", GPU 0x"); H(a->gl, 8); T(", GART_CTRL 0x"); H(a->cl, 8);
+    } else {
+        T("  !! uwake28: the AGP link will not be touched after a wake: ");
+        switch (a->lWhy) {
+        case kAwNoAgp:   T(br ? "the GPU has no AGP capability" : "no AGP bridge found"); break;
+        case kAwNotUniN: T("bridge ID 0x"); H(a->bId, 8); T(", not uni-north-agp"); break;
+        case kAwRead:    T("a launch word not read"); break;
+        case kAwOff:     T("AGP off: bridge 0x"); H(a->bl, 8); T(", GPU 0x"); H(a->gl, 8); break;
+        case kAwRate:    T("not one valid rate at both ends"); break;
+        default:         T("2xRESET set at launch"); break;
+        }
+    }
+    Ln();
+}
+
+/* At launch: the AGP bridge, the first function on the GPU's bus (its parent's PCI children, as the survey finds
+ * them) that is a host bridge (class 06 00) with an AGP capability: on the AlBook uni-north-agp, device 11,
+ * Apple's 0x0034 [read: run 11's device tree]. *nBr: the host bridges seen; s: the search's config errors. */
+static void AgpFindBridge(AgpRec *a, AgpRec *s, short *nBr, char *name, short nameMax)
+{
+    RegEntryIter  it;
+    RegEntryID    node, p, par;
+    Boolean       done = false;
+    unsigned long preg[16], nreg[16], phi = 0;
+    long          n;
+    OSStatus      err;
+    *nBr = 0;
+    name[0] = 0;
+    if (!ParentOf(&gGpuId, &par)) { LnText("    !! the GPU's bus: its parent not found"); return; }
+    if (PropBytes(&par, "reg", preg, (long)sizeof(preg), &n) && n >= 4) phi = preg[0];
+    err = RegistryEntryIterateCreate(&it);
+    if (err != noErr) {
+        B(); T("    !! the Name Registry walk could not start (error "); D((long)err); T(")"); Ln();
+        RegistryEntryIDDispose(&par);
+        return;
+    }
+    for (;;) {
+        unsigned long hi = 0, cls;
+        long          nr = -1;
+        Boolean       vid = false, same = false;
+        RegistryEntryIDInit(&node);
+        err = RegistryEntryIterate(&it, kRegIterContinue, &node, &done);
+        if (err != noErr || done) { RegistryEntryIDDispose(&node); break; }
+        if (IsPciFunction(&node, &hi, &nr, &vid) && !RegistryEntryIDCompare(&node, &gGpuId) && ParentOf(&node, &p)) {
+            same = RegistryEntryIDCompare(&p, &par);
+            if (!same && phi && PropBytes(&p, "reg", nreg, (long)sizeof(nreg), &n) && n >= 4 && nreg[0] == phi)
+                same = true;
+            RegistryEntryIDDispose(&p);
+            cls = same ? AgpRd(s, &node, 0x08UL) : 0xFFFFFFFFUL;
+            if (same && cls != 0xFFFFFFFFUL && (cls >> 16) == 0x0600UL) {
+                unsigned char off;
+                unsigned long id;
+                char          path[256];
+                (*nBr)++;
+                off = AgpCapOf(s, &node);
+                id = AgpRd(s, &node, 0x00UL);
+                path[0] = 0;
+                (void)GetNodePath(&node, path, (short)sizeof(path));
+                B(); T("    host bridge "); T(path[0] ? Leaf(path) : "?"); T(" (device "); D((long)((hi >> 11) & 0x1FUL));
+                T(", function "); D((long)((hi >> 8) & 7UL)); T("): ID 0x"); H(id, 8);
+                T(", class|revision 0x"); H(cls, 8); T(", status|command 0x"); H(AgpRd(s, &node, 0x04UL), 8);
+                if (off) { T(", AGP capability at 0x"); H(off, 2); } else T(", no AGP capability");
+                if (off && !gAgpBrIn) {
+                    RegistryEntryIDInit(&gAgpBr);
+                    if (RegistryEntryIDCopy(&node, &gAgpBr) == noErr) {
+                        gAgpBrIn = true;
+                        a->bOff = off;
+                        a->bId = id;
+                        strncpy(name, path[0] ? Leaf(path) : "?", (size_t)nameMax - 1);
+                        name[nameMax - 1] = 0;
+                        T(": the AGP bridge");
+                    } else T(": !! its entry could not be copied");
+                }
+                Ln();
+            }
+        }
+        RegistryEntryIDDispose(&node);
+    }
+    RegistryEntryIterateDispose(&it);
+    RegistryEntryIDDispose(&par);
+}
+
+/* ---- the glue: the first pass, each sleep's hook, the first pass after a wake (TASK LEVEL, all) ------------------ */
+/* The one PCI function whose vendor-id and device-id properties are vd's (device << 16 | vendor), with IsPciFunction's
+   shape; *count: how many there are. */
+static Boolean AlbFindFn(unsigned long vd, RegEntryID *out, short *count)
+{
+    RegEntryIter it;
+    RegEntryID   node;
+    Boolean      done = false, got = false;
+    *count = 0;
+    RegistryEntryIDInit(out);
+    if (RegistryEntryIterateCreate(&it) != noErr) return false;
+    for (;;) {
+        unsigned long hi = 0, v = 0, d = 0;
+        long          nr = -1, n = -1;
+        Boolean       vid = false;
+        RegistryEntryIDInit(&node);
+        if (RegistryEntryIterate(&it, kRegIterContinue, &node, &done) != noErr || done) { RegistryEntryIDDispose(&node); break; }
+        if (IsPciFunction(&node, &hi, &nr, &vid) && PropBytes(&node, "vendor-id", &v, 4, &n) && n == 4 &&
+            PropBytes(&node, "device-id", &d, 4, &n) && n == 4 && (((d & 0xFFFFUL) << 16) | (v & 0xFFFFUL)) == vd) {
+            (*count)++;
+            if (!got && RegistryEntryIDCopy(&node, out) == noErr) got = true;
+        }
+        RegistryEntryIDDispose(&node);
+    }
+    RegistryEntryIterateDispose(&it);
+    return got;
+}
+
+static void AlbHdrLine(const char *what, const unsigned long *h, short n, OSStatus err)
+{
+    short i;
+    B(); T(what); T(":");
+    for (i = 0; i < n; i++) { T(" "); H(h[i], 8); }
+    if (err != noErr) { T(" (!! a read failed: error "); D((long)err); T(")"); }
+    Ln();
+}
+
+/* 2's launch: the GPU found, its config read and checked, its header L. */
+static Boolean AlbGpuLaunch(void)
+{
+    unsigned char gate = 0;
+    unsigned long st, cfg34, cap;
+    short         k, n = 0;
+    char          path[256];
+
+    gGpuFound = false;
+    if (!AlbFindFn(gAlbVD, &gGpuId, &n) || n != 1) {
+        B(); T("  !! uwake28 GPU: "); D((long)n); T(" PCI functions are 0x"); H(gAlbVD, 8);
+        T(" (one needed): its config is NOT saved or put back at the wake"); Ln();
+        return false;
+    }
+    path[0] = 0;
+    (void)GetNodePath(&gGpuId, path, (short)sizeof(path));
+    gGpuCfgErr = noErr;
+    gGpuIdL   = GpuCfg(0x00, &gate);
+    st        = GpuCfg(0x04, &gate);
+    gGpuBar2L = GpuCfg(0x18, &gate);
+    cfg34     = GpuCfg(0x34, &gate);
+    gGpuPmOff = gGpuAgpOff = 0;
+    if (st != 0xFFFFFFFFUL && (st & 0x00100000UL)) {
+        cap = cfg34 & 0xFCUL;
+        for (k = 0; k < 16 && cap >= 0x40UL && cap < 0x100UL; k++) {
+            unsigned long h = GpuCfg(cap, &gate);
+            if ((h & 0xFFUL) == 0x01UL && !gGpuPmOff)  gGpuPmOff  = (unsigned char)cap;
+            if ((h & 0xFFUL) == 0x02UL && !gGpuAgpOff) gGpuAgpOff = (unsigned char)cap;
+            cap = (h >> 8) & 0xFCUL;
+        }
+    }
+    gGpuHdrLErr = GpuHdrRead(gGpuHdrL);
+    gGpuHdrLOk  = (gGpuHdrLErr == noErr && gGpuHdrL[0] == gGpuIdL);
+    B(); T("  uwake28 GPU "); T(path[0] ? path : "?"); T(": ID 0x"); H(gGpuIdL, 8); T(", status|command 0x"); H(st, 8);
+    T(", BAR2 0x"); H(gGpuBar2L, 8); T(", power management ");
+    if (gGpuPmOff) { T("at 0x"); H(gGpuPmOff, 2); } else T("none");
+    T(", AGP "); if (gGpuAgpOff) { T("at 0x"); H(gGpuAgpOff, 2); } else T("none");
+    if (gate & kGateCfgErr) { T(", !! a config read failed (error "); D((long)gGpuCfgErr); T(")"); }
+    Ln();
+    AlbHdrLine("    its header L (0x00-0x3C)", gGpuHdrL, kHdrWords, gGpuHdrLErr);
+    if ((gate & kGateCfgErr) || gGpuIdL != gAlbVD || st == 0xFFFFFFFFUL || !(st & 0x0002UL) || (gGpuBar2L & 1UL) ||
+        !gGpuHdrLOk) {
+        LnText("  !! uwake28 GPU: its config is not as this needs (a read failed, another ID, memory decode off, BAR2 not "
+               "memory, or the header not read whole): NOT saved or put back at the wake");
+        return false;
+    }
+    gGpuFound = true;
+    return true;
+}
+
+/* 3's launch: the bridge found, its config read and checked (Sleep Trace's CbLocate's rules), its words L. */
+static Boolean AlbCbLaunch(void)
+{
+    unsigned char gate = 0;
+    unsigned long st, c0c;
+    short         n = 0;
+    char          path[256];
+
+    gCbFound = false;
+    if (!AlbFindFn(kAlbCbVD, &gCbId, &n) || n != 1) {
+        B(); T("  "); T(n == 0 ? "" : "!! "); T("uwake28 CardBus: "); D((long)n); T(" PCI functions are TI's PCI1510 (0x");
+        H(kAlbCbVD, 8); T(n == 0 ? "): none here, nothing to put back" : "; one needed): NOT saved or put back at the wake"); Ln();
+        return false;
+    }
+    path[0] = 0;
+    (void)GetNodePath(&gCbId, path, (short)sizeof(path));
+    gCbCfgErr = noErr;
+    gCbIdL   = CbCfg(0x00, &gate);
+    st       = CbCfg(0x04, &gate);
+    c0c      = CbCfg(0x0C, &gate);
+    gCbBar0L = CbCfg(0x10, &gate);
+    gCbBusL  = CbCfg(0x18, &gate);
+    gCbSubL  = CbCfg(0x40, &gate);
+    gCbType  = (unsigned char)((c0c >> 16) & 0x7FUL);
+    {
+        OSStatus ce = noErr;
+        gCbPmOff = PmCapOf(&gCbId, st, gCbType, &ce);
+        if (ce != noErr && gCbCfgErr == noErr) { gCbCfgErr = ce; gate |= kCgCfgErr; }
+    }
+    B(); T("  uwake28 CardBus "); T(path[0] ? path : "?"); T(": ID 0x"); H(gCbIdL, 8); T(", status|command 0x"); H(st, 8);
+    T(", header type "); D((long)gCbType); T(", BAR0 0x"); H(gCbBar0L, 8); T(", power management ");
+    if (gCbPmOff) { T("at 0x"); H(gCbPmOff, 2); } else T("none");
+    if (gate & kCgCfgErr) { T(", !! a config read failed (error "); D((long)gCbCfgErr); T(")"); }
+    Ln();
+    if ((gate & kCgCfgErr) || gCbType != 2 || !(st & 2UL) || (gCbBar0L & 1UL)) {
+        LnText("  !! uwake28 CardBus: its config is not as this needs (a read failed, not a CardBus bridge's header, "
+               "memory off, or BAR0 not memory): NOT saved or put back at the wake");
+        return false;
+    }
+    gCbSrcLErr = CbSrcRead(gCbSrcL);
+    gCbSrcLOk  = (gCbSrcLErr == noErr);
+    AlbHdrLine("    its 17 words L (TI's list, the command word last)", gCbSrcL, gCbN, gCbSrcLErr);
+    memset(gCbL, 0, sizeof(gCbL));
+    CbSnapAt((unsigned long)gCbL, 'L');
+    if (!gCbSrcLOk) {
+        LnText("  !! uwake28 CardBus: its words could not be read whole: NOT saved or put back at the wake");
+        return false;
+    }
+    gCbFound = true;
+    return true;
+}
+
+/* 4's launch, after 2's (the GPU's AGP capability). */
+static void AlbAgpLaunch(void)
+{
+    AgpRec s;
+    short  nBr = 0;
+    char   name[32];
+    memset(&gAgp, 0, sizeof(gAgp));
+    memset(&s, 0, sizeof(s));
+    gAgpBrIn = false;
+    gAgp.gOff = gGpuAgpOff;
+    AgpFindBridge(&gAgp, &s, &nBr, name, (short)sizeof(name));
+    B(); T("  uwake28 AGP: "); D((long)nBr); T(nBr == 1 ? " host bridge on the GPU's bus" : " host bridges on the GPU's bus");
+    T(gAgpBrIn ? "; the AGP bridge: " : "; !! none with an AGP capability"); if (gAgpBrIn) T(name);
+    if (s.err != noErr) { T("; !! a config read failed in the search (error "); D((long)s.err); T(")"); }
+    Ln();
+    AgpLaunch(&gAgp);
+}
+
+static OSStatus AlbLateInstall(UInt32 prio);     /* (with SA's other handlers' installation, below) */
+
+/* TASK LEVEL, once: the first pass, or the first sleep's hook if it comes first (atHook: then no late look is added,
+ * inside HandleSleep). The model decides everything. */
+static void AlbInstall(Boolean atHook)
+{
+    RegEntryID dt;
+    long       n = -1;
+    THz        z;
+    Boolean    gpu = false, cb = false;
+    OSStatus   lateErr = 1;
+    if (gAlbTried) return;
+    gAlbTried = true;
+    gAlbModel[0] = 0;
+    RegistryEntryIDInit(&dt);
+    if (RegistryCStrEntryLookup(NULL, "Devices:device-tree", &dt) == noErr) {
+        if (PropBytes(&dt, "model", gAlbModel, (long)sizeof gAlbModel - 1, &n) && n > 0) gAlbModel[n] = 0;
+        else gAlbModel[0] = 0;
+        RegistryEntryIDDispose(&dt);
+    }
+#ifdef UWAKE_QTEST_ALB
+    gAlbVD = kAlbQGpuVD;
+    gGpuResetTest = true;
+    Lg("");
+    Lg("=== uwake28 (1.1) QEMU TEST (UWAKE_QTEST_ALB): model %s taken as the AlBook; QEMU's VGA stands in for the GPU, "
+       "and the simulated cycle zeroes its config before the restore", gAlbModel[0] ? gAlbModel : "?");
+#else
+    if (strcmp(gAlbModel, kAlbModel) != 0) {
+        Lg("  uwake28: model %s, not a %s: the AlBook's pieces stay off (1.1 runs as 1.0.1 here)",
+           gAlbModel[0] ? gAlbModel : "?", kAlbModel);
+        LogFlush();
+        return;
+    }
+    gAlbVD = kAlbGpuVD;
+    Lg("");
+    Lg("=== uwake28 (1.1) AlBook, %s: usb@1A's bit now; at the wake the CardBus bridge's config (the restore handler) and "
+       "the GPU's (the late look, before the display driver); the AGP link after it (the first task-level pass)", gAlbModel);
+#endif
+    z = SystemZone();
+    gSysLo = (unsigned long)z;
+    gSysHi = (unsigned long)z->bkLim;
+    gG = RdL(kPmgrBaseLM);
+    if (atHook) LnText("  uwake28 the late look: not added (the first sleep came before any pass: no handler is added "
+                       "inside HandleSleep); the restore handler puts the GPU back this boot (the fallback)");
+    else lateErr = AlbLateInstall(kAlbLatePrio);  /* first, so the list below shows it where the wake will call it */
+    ListDrivers();
+    AlbOrder(lateErr == noErr);
+    gAlbUsbOk = AlbUsb();
+    gpu = AlbGpuLaunch();
+    cb  = AlbCbLaunch();
+    if (gpu) AlbAgpLaunch();
+    else { memset(&gAgp, 0, sizeof(gAgp)); gAgp.lWhy = kAwNoAgp; LnText("  !! uwake28 AGP: no GPU: the AGP link will not be touched"); }
+    gAlbOn = true;
+    Lg("=== uwake28 AlBook armed: usb@1A's bit %s; the GPU's config %s; the CardBus bridge's %s; the AGP link %s",
+       gAlbUsbOk ? "clear" : "!! NOT clear (the sleep may hang, as run 13's)",
+       !gpu ? "!! NOT saved" : gAlbLate ? "saved (put back at the late look if it comes back reset)" :
+       "saved (put back at the restore handler if it comes back reset: the fallback)",
+       cb ? "saved (put back at the restore handler)" : "not saved", gAgp.lOk ? "put back after each wake" : "!! NOT touched");
+    LogFlush();
+}
+
+/* TASK LEVEL: the put-away hook, at every sleep attempt (inside HandleSleep, before the sleep queue and the drivers):
+   B, the GPU's header and the bridge's words as they run now; the wake puts back B, or L if B's read failed. */
+static void AlbAtSleep(void)
+{
+    unsigned long b[kCsBytes / 4];
+    short         i, dG = 0, dC = 0;
+    char          g[80], c[80];
+    if (!gAlbTried) AlbInstall(true);
+    if (!gAlbOn) return;
+    AlbUsbAtSleep();
+    gAlbSleeps++;
+    strcpy(g, "not saved");
+    strcpy(c, "not saved");
+    if (gGpuFound) {
+        gGpuHdrBErr = GpuHdrRead(gGpuHdrB);
+        gGpuHdrBOk  = (gGpuHdrBErr == noErr && gGpuHdrB[0] == gGpuIdL);
+        for (i = 0; i < kHdrWords; i++) if ((gGpuHdrB[i] & HdrMask(i)) != (gGpuHdrL[i] & HdrMask(i))) dG++;
+        if (gGpuHdrBOk) snprintf(g, sizeof g, "read (%d of 16 words differ from L)", (int)dG);
+        else snprintf(g, sizeof g, "!! NOT read whole (error %d): L will be put back", (int)gGpuHdrBErr);
+    }
+    if (gCbFound) {
+        memset(b, 0, sizeof b);
+        CbSnapAt((unsigned long)b, 'B');
+        gCbSrcBErr = CbSrcRead(gCbSrcB);
+        gCbSrcBOk  = (gCbSrcBErr == noErr && (*(volatile unsigned char *)((unsigned long)b + 2) & (kCgId | kCgCfgErr)) == kCgId);
+        for (i = 0; i < gCbN; i++) if ((gCbSrcB[i] & gCbList[i].cmp) != (gCbSrcL[i] & gCbList[i].cmp)) dC++;
+        if (gCbSrcBOk) snprintf(c, sizeof c, "read (%d of 17 words differ from L)", (int)dC);
+        else snprintf(c, sizeof c, "!! NOT read whole (error %d, gate 0x%02X): L will be put back", (int)gCbSrcBErr,
+                      (unsigned int)*(volatile unsigned char *)((unsigned long)b + 2));
+    }
+    Lg("  uwake28 AlBook at this sleep (#%lu): the GPU's header B %s; the CardBus bridge's words B %s",
+       (unsigned long)gAlbSleeps, g, c);
+    LogFlush();
+}
+
+static const char *AlbDecText(unsigned char d)
+{
+    switch (d) {
+    case kDecPutBack:  return "PUT BACK (it read in its reset state)";
+    case kDecIntact:   return "as at launch: nothing put back";
+    case kDecOther:    return "!! neither as at launch nor its reset state: left alone";
+    case kDecNoHeader: return "!! its reset state, and nothing saved to put back";
+    default:           return "!! not reached";
+    }
+}
+
+/* One function's lines from its records: the decision, what was written, the snapshot it read, and after a put-back
+   the snapshot after it (the GPU's R) or the masks (both). */
+static void AlbWakeLines(const char *who, short slot, unsigned long x, unsigned long w, unsigned long r, Boolean cb)
+{
+    unsigned char prog = *(volatile unsigned char *)(x + 1), dec = *(volatile unsigned char *)(x + 2);
+    unsigned char nw = *(volatile unsigned char *)(x + 3), gate = *(volatile unsigned char *)(w + 2);
+    unsigned long src = RdL(x + (cb ? kPb_SRC : kRs_SRC));
+    unsigned long wrote = RdL(x + (cb ? kPb_WROTE : kRs_WROTE)), bad = RdL(x + (cb ? kPb_BAD : kRs_BAD));
+    unsigned long err = RdL(x + (cb ? kPb_ERR : kRs_ERR)), diff = RdL(x + (cb ? kPb_DIFF : kRs_DIFF));
+    B(); T("  uwake28 "); T(who);
+    T(slot == 0 ? " at the restore handler: " : slot == 1 ? " at the enable handler's second look: " :
+      " at the late look (before the display driver): ");
+    T(AlbDecText(dec));
+    if (dec == kDecPutBack) {
+        T(": "); D((long)nw); T(nw == 1 ? " word written" : " words written");
+        T(prog == 0xFF && bad == 0 && err == 0 ? ", read back equal" :
+          prog == 0xFD ? ", !! a config call failed: the command word NOT written" : ", !! NOT all read back equal");
+        T(" (from "); Tc((char)((src >> 24) ? (src >> 24) : '?')); T(", masks: differed 0x"); H(diff, 5);
+        T(", written 0x"); H(wrote, 5); T(", bad 0x"); H(bad, 5);
+        if (err) { T(", error "); D((long)(OSStatus)err); }
+        T(")");
+    } else if (diff) { T(" (it differs from the saved words in mask 0x"); H(diff, 5); T(")"); }
+    Ln();
+    if (cb) {
+        B(); T("    W: ID 0x"); H(RdL(w + kCs_ID), 8); T(", status|command 0x"); H(RdL(w + kCs_CMD), 8);
+        T(", BAR0 0x"); H(RdL(w + kCs_BAR0), 8); T(", 0x18 0x"); H(RdL(w + kCs_BUS), 8); T(", 0x3C 0x"); H(RdL(w + kCs_BCTL), 8);
+        T(", PMCSR 0x"); H(RdL(w + kCs_PMCSR), 8); T(", gate 0x"); H(gate, 2);
+        if (RdL(x + kPb_PMWAS) || RdL(x + kPb_PMNOW)) { T("; D0 written: PMCSR 0x"); H(RdL(x + kPb_PMWAS), 4); T(" -> 0x"); H(RdL(x + kPb_PMNOW), 4); }
+        Ln();
+    } else {
+        B(); T("    W: ID 0x"); H(RdL(w + kSn_ID), 8); T(", status|command 0x"); H(RdL(w + kSn_CMD), 8);
+        T(", BAR0 0x"); H(RdL(w + kSn_BAR0), 8); T(", BAR2 0x"); H(RdL(w + kSn_BAR2), 8);
+        T(", PMCSR 0x"); H(RdL(w + kSn_PMCSR), 8); T(", AGP command 0x"); H(RdL(w + kSn_AGPCMD), 8); T(", gate 0x"); H(gate, 2);
+        Ln();
+        if (r && dec == kDecPutBack) {
+            B(); T("    R: ID 0x"); H(RdL(r + kSn_ID), 8); T(", status|command 0x"); H(RdL(r + kSn_CMD), 8);
+            T(", BAR0 0x"); H(RdL(r + kSn_BAR0), 8); T(", BAR2 0x"); H(RdL(r + kSn_BAR2), 8);
+            T(", gate 0x"); H(*(volatile unsigned char *)(r + 2), 2);
+            T((*(volatile unsigned char *)(r + 2) & (kGateId | kGateDecode | kGateBar2)) == (kGateId | kGateDecode | kGateBar2)
+              ? " (ID, decode and BAR2 as at launch)" : " !! (NOT the ID, decode and BAR2 as at launch)");
+            Ln();
+        }
+    }
+}
+
+/* TASK LEVEL: the first pass after a wake. The wake's records first, on the disk; then the AGP link (4). */
+static void AlbAfterWake(void)
+{
+    short   s;
+    Boolean gDone = false, cDone = false;
+    if (!gAlbOn || gAlbWakeN == gAlbWakeLogged) return;
+    gAlbWakeLogged = gAlbWakeN;
+    Lg("");
+    Lg("=== uwake28 AlBook, wake %lu: what our handlers found and did (the restore handler; the enable handler, if it "
+       "looked again; the late look, if in place)", (unsigned long)gAlbWakeN);
+#ifdef UWAKE_QTEST_ALB
+    if (gGpuResetTest) Lg("  uwake28 QEMU test: the VGA's config zeroed at the restore handler, before any look at it: %d "
+                          "of 10 words written, first error %d", (int)gResetTestN, (int)gResetTestErr);
+#endif
+    for (s = 0; s < kAlbSlots; s++) {
+        if (gGpuFound && gGpuSeen[s]) {
+            AlbWakeLines("GPU", s, (unsigned long)gGpuX[s], (unsigned long)gGpuW[s], (unsigned long)gGpuR[s], false);
+            if (*(volatile unsigned char *)((unsigned long)gGpuX[s] + 2) == kDecPutBack ||
+                *(volatile unsigned char *)((unsigned long)gGpuX[s] + 2) == kDecIntact) gDone = true;
+        }
+        if (s < 2 && gCbFound && gCbSeen[s]) {
+            AlbWakeLines("CardBus", s, (unsigned long)gCbX[s], (unsigned long)gCbW[s], 0, true);
+            if (*(volatile unsigned char *)((unsigned long)gCbX[s] + 2) == kDecPutBack ||
+                *(volatile unsigned char *)((unsigned long)gCbX[s] + 2) == kDecIntact) cDone = true;
+        }
+    }
+    if (gGpuFound && !gGpuSeen[gAlbLate ? 2 : 0])
+        LnText(gAlbLate ? "  !! uwake28 GPU: the late look never reached it this wake"
+                        : "  !! uwake28 GPU: the restore handler never reached it this wake");
+    if (gCbFound && !gCbSeen[0])   LnText("  !! uwake28 CardBus: the restore handler never reached it this wake");
+    /* 4: as Sleep Trace's TwoAfterWake, the AGP link alone (2.3). */
+    if (!gGpuFound) {
+        LnText("  uwake28 the AGP link: not touched (no GPU)");
+    } else if (!LogSync()) {
+        LnText("  !! uwake28: the log could not be put on the disk: the AGP link not read or touched");
+        gAgp.did = gAgp.undid = 0;
+        gAgp.st = kTsNoLog;
+    } else {
+        AgpPutBack(&gAgp);
+        AgpLog(&gAgp);
+    }
+    Lg("=== uwake28 AlBook, wake %lu: the GPU %s, the CardBus bridge %s, the AGP link %s", (unsigned long)gAlbWakeN,
+       !gGpuFound ? "not saved" : gDone ? "as needed" : "!! NOT put back",
+       !gCbFound ? "not saved" : cDone ? "as needed" : "!! NOT put back",
+       !gGpuFound ? "not touched" : gAgp.st == kTsDone ? "PUT BACK" : gAgp.st == kTsEqual ? "as at launch" : "!! NOT put back");
+    LogFlush();
+}
+
 static OSStatus RestoreHandler(UInt32 message, void *param, UInt32 refCon, RegEntryID *regEntryID)
 {
     short i;
@@ -2429,6 +4682,7 @@ static OSStatus RestoreHandler(UInt32 message, void *param, UInt32 refCon, RegEn
             if ((n->outcome == kOutRestored || n->outcome == kOutIntact) && n->ohci) RestoreOhci(n);
             KwWake(n);                                         /* uwake11: what woke it (reads only) */
         }
+        AlbWake(0);                        /* uwake28: a PowerBook5,4's GPU and CardBus bridge (nothing elsewhere) */
         gKwHold = false;
         gWakeN++;
         RecStart();
@@ -2466,12 +4720,37 @@ static OSStatus EnableHandler(UInt32 message, void *param, UInt32 refCon, RegEnt
         EhciEnable();                      /* uwake20: the resumed EHCI's interrupt mask, last */
         gEnableMs = RecMs();
         Ev(0xFF, kEvEnable, (UInt16)message, gEnableMs);
+        AlbWake(1);                        /* uwake28: a second look, only where the restore handler left one alone */
         return noErr;
     case kPMSleepDemand:
     case kPMSuspendDemand:
         SleepSnap(350);
         return noErr;
     case kPMSleepRequest:
+    case kPMSleepRevoke:
+        return noErr;
+    default:
+        return kPMMessageNotHandled;
+    }
+}
+
+/* uwake28 (1.1): the late look, "uwak-gpu" (priority 2199), added at the first pass on a PowerBook5,4 only. The wake
+ * round calls it after uni-north-agp and right before the first display driver: where Sleep Trace put the GPU back.
+ * THE WAKE'S DEVICE LOOP (audit-levels.py's root). It never refuses a sleep. */
+static OSStatus GpuLateHandler(UInt32 message, void *param, UInt32 refCon, RegEntryID *regEntryID)
+{
+    (void)param; (void)refCon; (void)regEntryID;
+    switch (message) {
+    case kPMSleepWakeUp:
+    case kPMDozeWakeUp:
+    case kPMSuspendWakeUp:
+    case kPMWakeToDoze:
+    case kPMDozeToFullWakeUp:
+        AlbWake(2);                        /* nothing unless AlbOrder found it in its place (gAlbLate) */
+        return noErr;
+    case kPMSleepRequest:
+    case kPMSleepDemand:
+    case kPMSuspendDemand:
     case kPMSleepRevoke:
         return noErr;
     default:
@@ -3710,6 +5989,7 @@ static void QSimCycleA(void)               /* a sleep's worth of register loss o
     short i;
     Lg(""); Lg("=== QEMU self-test (mode A): the request's snapshot, Apple's level 1, an HCR (what a power loss resets), "
                "the restore, Apple's level 0, the enable ===");
+    AlbAtSleep();                                                  /* uwake28: the put-away hook's B (AlBook test only) */
     for (i = 0; i < gNecN; i++) if (gNec[i].ehci) (void)QEhciStart(&gNec[i]);   /* uwake20: a running EHCI to carry */
     gKwSlpTime = kLowTime;                                         /* uwake12: the simulated sleep's start */
     for (i = 0; i < gNecN; i++) {
@@ -3775,6 +6055,7 @@ static void QSimCycleA(void)               /* a sleep's worth of register loss o
            "suspended %s; USBCMD %08lX, USBSTS %08lX", (int)i, CfgOut(n->outcome),
            !n->ehci ? "not an EHCI" : n->ehWake.ok ? "read" : "not read", (int)n->ewWhy, m1, m2, n->ewCmd, n->ewSts);
     }
+    AlbWake(0);                                                    /* uwake28: where the restore handler runs it */
     gWakeN++; RecStart(); Ev(0xFF, kEvRestore, 0, gWakeN); gCell3 = 0x80;
     for (i = 0; i < gNecN; i++) {                                  /* Apple's level 0 (0x6468..0x6598): it runs for
                                                                       EVERY function, restored by us or kept (uwake10) */
@@ -3788,6 +6069,8 @@ static void QSimCycleA(void)               /* a sleep's worth of register loss o
         OhciWr(n, kHcControl, 0x000000BCUL);
     }
     EnableA(); KwEnable(); EhciEnable(); gEnableMs = RecMs(); Ev(0xFF, kEvEnable, 0, gEnableMs);
+    AlbWake(1);                                                    /* uwake28: where the enable handler runs it */
+    AlbWake(2);                                                    /* uwake28: where the late look runs it */
     KwQUnmask();                                                   /* MIE back: Apple's ISR takes RD now, as after a wake */
     Lg("    QEMU: MIE back on; Apple's ISR takes any ResumeDetected now, as it would after the FW800's wake");
     LogFlush();
@@ -4374,7 +6657,15 @@ static SInt16 UwSleepNetHook(SInt16 type)
         SInt16 r = (SInt16)CallUniversalProc(gSnhPrev, kSleepNetHookProcInfo, type);
         if (r != 0) { gSnhPrevDenied++; return r; }
     }
+#ifdef UWAKE_MODE_A
+    {
+        SInt16 r = SnhDecide(*(volatile SInt16 *)(gSnhG + kSnhRawType));
+        if (r == 0) AlbAtSleep();                /* uwake28: a PowerBook5,4's B, for a sleep that goes ahead */
+        return r;
+    }
+#else
     return SnhDecide(*(volatile SInt16 *)(gSnhG + kSnhRawType));
+#endif
 }
 static void SnhInstall(void)                     /* TASK LEVEL, once, from the first Notification Manager pass */
 {
@@ -5418,6 +7709,9 @@ static const char *NmWork(UInt32 t)            /* TASK LEVEL: what the pass stil
     if (!gSpyTried) return "the request recorder";
     if (!gActTried) return "the activity hook";
     if (!gMapDone) return "the memory map";
+#ifdef UWAKE_MODE_A
+    if (gInstalled && !gAlbTried) return "the AlBook's pieces";
+#endif
 #ifdef UWAKE_PAINT
     if (!gScr.ok && t - gBootTicks < 120UL * 60UL) return "the screen";
 #endif
@@ -5619,12 +7913,16 @@ static pascal void NmPass(NMRecPtr nm)
             LogFlush();                                          /* (creates the log file the self-test reads) */
             ActFileTest();
         }
+#ifdef UWAKE_MODE_A
+        if (gInstalled && !gAlbTried) AlbInstall(false);         /* uwake28: a PowerBook5,4's pieces (one line elsewhere) */
+#endif
         if (gWakeN != gWakeLogged) {      /* a wake not yet reported: when the recorder ends, or if it never does */
             Boolean write = false; const char *why = NULL;
             if (gNmWakeSeen != gWakeN) {
                 gNmWakeSeen = gWakeN; gNmWakeTicks = t; gNmPassesSeen = gRecPasses; gNmStall = 0;
 #ifdef UWAKE_MODE_A
                 KwLogEarly();             /* uwake11: what woke it, on disk at once */
+                AlbAfterWake();           /* uwake28: the AlBook's wake records, then its AGP link (PowerBook5,4 only) */
 #endif
                 ActLogRawPending();       /* uwake17: the quiet window's routes in detail, at once too */
             }
@@ -5838,6 +8136,24 @@ static Boolean InstallModeA(void)        /* TASK LEVEL (kInitialize) */
     Lg("enable handler (priority 350, after them): %ld", (long)err);
     RegistryEntryIDDispose(&devices);
     return true;
+}
+
+/* uwake28 (1.1), TASK LEVEL (AlbInstall: the first pass, on a PowerBook5,4 only): the late look, added as the two
+ * above. Its place is checked in the list afterwards (AlbOrder). */
+static RegEntryID gNodeLate;
+static OSStatus AlbLateInstall(UInt32 prio)
+{
+    RegEntryID devices;
+    AddPrioFn  add;
+    OSStatus   err;
+    add = (AddPrioFn)ResolveNPM("PMAddPrioritizedDevicePowerHandler");
+    if (add == NULL) { LnText("  !! uwake28 the late look: PMAddPrioritizedDevicePowerHandler not found: not added"); return -1; }
+    if (!LookupNode("Devices", &devices)) { LnText("  !! uwake28 the late look: no Devices node: not added"); return -2; }
+    err = RegistryCStrEntryCreate(&devices, (const RegCStrPathName *)"UWAK-gpu", &gNodeLate);
+    if (err == noErr) err = add(&gNodeLate, GpuLateHandler, 0, (char *)"uwak-gpu", prio);
+    RegistryEntryIDDispose(&devices);
+    Lg("  uwake28 the late look (\"uwak-gpu\", priority %lu) added: %ld (0 = yes)", (unsigned long)prio, (long)err);
+    return err;
 }
 #endif
 

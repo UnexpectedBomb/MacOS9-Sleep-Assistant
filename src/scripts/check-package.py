@@ -6,6 +6,7 @@ MacBinary before it is staged. Exit 0 = every check passed; it prints what it re
     AirPort's releases do: vers 1 = "<v>" / "<v>", vers 2 = "<v>" / "Sleep Assistant <v>", the numeric bytes the
     version with stage final; the tag is then checked in the code only, and the code must not be a DEV build's.
     Without it (a dev or test build) vers 1's long string must carry the tag, as before.
+    uwake28 (1.1d1): a release version may carry a stage (1.1d1: numeric 01 10, development, 1), checked the same way.
 
   * the MacBinary II header: the internal name (what StuffIt Expander names the file: the user asked for
     "FW800 Sleep Assistant"), type INIT / creator RSED, the hasCustomIcon Finder flag (0x0400), a valid CRC-16;
@@ -15,6 +16,7 @@ MacBinary before it is staged. Exit 0 = every check passed; it prints what it re
     fails; vers 1's long string must carry the build's tag;
   * the 'PPC ' fragment must carry the tag too (its banner string): a stale PEF under a new vers fails.
 """
+import re
 import struct
 import sys
 
@@ -100,12 +102,19 @@ def main():
         want_long = want_rel if vid == 1 else 'Sleep Assistant ' + want_rel
         if short != want_rel or long_s != want_long:
             bad.append('vers %d reads %r / %r, not the release %r / %r' % (vid, short, long_s, want_rel, want_long))
-        maj, _, mnr = want_rel.partition('.')
-        mnr = mnr.split('.')
-        want_num = (int(maj), (int(mnr[0]) << 4) | (int(mnr[1]) if len(mnr) > 1 else 0), 0x80, 0)
+        # uwake28 (1.1d1): N.N[.N] is stage final; a d, a or b and a number after it, development, alpha or beta
+        # with that prerelease number. The major version is BCD, as Apple's 'vers' numeric bytes are.
+        m = re.match(r'^(\d{1,2})\.(\d)(?:\.(\d))?(?:([dab])(\d{1,3}))?$', want_rel)
+        if m is None:
+            bad.append('the release version %r is not N.N[.N] with an optional d, a or b and a number' % want_rel)
+            continue
+        maj = int(m.group(1))
+        stage = {None: 0x80, 'd': 0x20, 'a': 0x40, 'b': 0x60}[m.group(4)]
+        want_num = (((maj // 10) << 4) | (maj % 10), (int(m.group(2)) << 4) | int(m.group(3) or 0), stage,
+                    int(m.group(5) or 0))
         if tuple(b[0:4]) != want_num:
-            bad.append('vers %d numeric %02X %02X %02X %02X, not %02X %02X %02X %02X (the release, stage final)'
-                       % ((vid,) + tuple(b[0:4]) + want_num))
+            bad.append('vers %d numeric %02X %02X %02X %02X, not %02X %02X %02X %02X (the version %r)'
+                       % ((vid,) + tuple(b[0:4]) + want_num + (want_rel,)))
     # uwake11: the CODE must carry the tag too (its log banner prints kUwTag). The build script once packaged the
     # previous build's PEF after a failed compile; the vers string, from Rez, still read the new tag.
     ppc = res.get(('PPC ', 128))
