@@ -10,8 +10,9 @@
 # UWAKE_MODE=A|B (default B) picks the mode; the hardware build goes in build-<mode>/.
 # UWAKE_QTEST=1 BD=<a dir outside build-*/> builds the QEMU self-test variant (QEMU's OHCI stands in for the NEC).
 # UWAKE_PAINT=1 (uwake22) builds the DEV variant, which paints the status row, in build-<mode>-dev/ (never ship it); the
-# default (0) is the ship build, which paints nothing. A mode A ship build is checked as a RELEASE: Get Info shows the
-# plain version (kUwVer) and the code must not be a dev build's.
+# default (0) is the ship build, which paints nothing, and whose code must not be a dev build's. In every variant Get Info,
+# Extensions Manager and Apple System Profiler show the number, kUwVer (the DEV variant: kUwVer with d1), and besides that
+# only the product line, "Sleep Assistant <number>" (scripts/check-vers.py).
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
 RB="$HOME/Retro68-build"
@@ -41,7 +42,10 @@ cmake -S "$HERE" -B "$BD" -DCMAKE_TOOLCHAIN_FILE="$TC" -DUWAKE_MODE="$MODE" -DUW
     ${UWAKE_QTEST_NOARM:+-DUWAKE_QTEST_NOARM=1} ${UWAKE_QTEST_READVM:+-DUWAKE_QTEST_READVM=1} \
     ${UWAKE_QTEST_CFLOST:+-DUWAKE_QTEST_CFLOST=1} ${UWAKE_QTEST_PRESET:+-DUWAKE_QTEST_PRESET=1} \
     ${UWAKE_QTEST_PUMP:+-DUWAKE_QTEST_PUMP=1} ${UWAKE_QTEST_NOQUIET:+-DUWAKE_QTEST_NOQUIET=1} \
-    -DUWAKE_QTEST_LOGSMALL="${UWAKE_QTEST_LOGSMALL:-0}" -DUWAKE_QTEST_ALB="${UWAKE_QTEST_ALB:-0}" >/dev/null
+    -DUWAKE_QTEST_LOGSMALL="${UWAKE_QTEST_LOGSMALL:-0}" -DUWAKE_QTEST_ALB="${UWAKE_QTEST_ALB:-0}" \
+    -DUWAKE_QTEST_AGP="${UWAKE_QTEST_AGP:-0}" >/dev/null
+# 1.0.1: LOGSMALL is passed on EVERY configure (0 by default), so a build directory once configured with it cannot keep
+# the 120,000-byte cap from CMake's cache.
 # uwake11: a failed compile used to fall through here (the pipe into grep hid cmake's status) and package the PREVIOUS
 # build's PEF under the new tag. The old PEF is removed first and cmake's own status decides.
 rm -f "${BD:?}/usb_wake_resident.pef"
@@ -72,15 +76,15 @@ python3 -I "$HERE/scripts/set-custom-icon.py" "$BD/FW800USBWake.bin" "$BD/SleepA
 # "uwake18$MODE", which was already wrong for mode B (uwake17B) and would have needed a hand edit every build.
 TAG="$(command grep -o "kUwTag *\"uwake[0-9]*$MODE\"" "$HERE/usb_wake_resident.c" | command grep -o "uwake[0-9]*$MODE")"
 [ -n "$TAG" ] || { echo "FAIL: no kUwTag for mode $MODE in usb_wake_resident.c" >&2; exit 1; }
-# uwake22: a mode A ship build (no status row) is a RELEASE: Get Info must show the plain version, the kUwVer defined
-# beside this mode's kUwTag. A dev build (and mode B) keeps the tag in vers 1, as before.
-REL=""
-if [ "$MODE" = A ] && [ "$PAINT" = 0 ]; then
-    REL="$(command grep -B1 "kUwTag *\"$TAG\"" "$HERE/usb_wake_resident.c" | command grep -o 'kUwVer *"[^"]*"' \
-           | command grep -o '"[^"]*"' | tr -d '"')"
-    [ -n "$REL" ] || { echo "FAIL: no kUwVer beside kUwTag $TAG in usb_wake_resident.c" >&2; exit 1; }
-fi
-python3 -I "$HERE/scripts/check-package.py" "$BD/SleepAssistant.bin" "Sleep Assistant" "$TAG" ${REL:+"$REL"}
+# The number: the kUwVer defined beside this mode's kUwTag; the DEV variant (UWAKE_PAINT) is its d1.
+VER="$(command grep -B1 "kUwTag *\"$TAG\"" "$HERE/usb_wake_resident.c" | command grep -o 'kUwVer *"[^"]*"' \
+       | command grep -o '"[^"]*"' | tr -d '"')"
+[ -n "$VER" ] || { echo "FAIL: no kUwVer beside kUwTag $TAG in usb_wake_resident.c" >&2; exit 1; }
+KIND=ship
+[ "$PAINT" = 1 ] && { KIND=dev; VER="${VER}d1"; }
+python3 -I "$HERE/scripts/check-package.py" "$BD/SleepAssistant.bin" "Sleep Assistant" "$TAG" "$KIND"
+python3 -I "$HERE/scripts/check-vers.py" "$BD/SleepAssistant.bin" "$VER" --product "Sleep Assistant"
+python3 -I "$HERE/scripts/check-desc.py" "$BD/SleepAssistant.bin"
 # The fork-ful copy for the QEMU scripts: Rez's --cc copy, renamed, with hasCustomIcon set in its FinderInfo (bytes
 # 8-9 = fdFlags) so the Finder in QEMU draws the custom icon too.
 rm -rf "${BD:?}/Sleep Assistant" "${BD:?}/FW800 Sleep Assistant"

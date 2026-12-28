@@ -105,6 +105,12 @@ if(UWAKE_QTEST_ALB)         # QEMU only (mode A, uwake28): the AlBook's pieces o
     endif()
     target_compile_definitions(FW800USBWakeResident PRIVATE UWAKE_QTEST_ALB=1)
 endif()
+if(UWAKE_QTEST_AGP)         # QEMU only (mode A, uwake29): QEMU's VGA and mac-io stand in for an ATI card on Apple's
+    if(NOT UWAKE_QTEST OR NOT UWAKE_MODE STREQUAL "A")   # AGP bridge; the simulated cycle turns their AGP off
+        message(FATAL_ERROR "UWAKE_QTEST_AGP is a QEMU mode A build only")
+    endif()
+    target_compile_definitions(FW800USBWakeResident PRIVATE UWAKE_QTEST_AGP=1)
+endif()
 if(UWAKE_QTEST_PUMP)        # QEMU only (uwake21): a stand-in for the USB 2.0 driver's keepalive, a silent request every
     if(NOT UWAKE_QTEST)     # 2 s from the heartbeat in the quiet window, plus one marked request (the control)
         message(FATAL_ERROR "UWAKE_QTEST_PUMP is a QEMU build only")

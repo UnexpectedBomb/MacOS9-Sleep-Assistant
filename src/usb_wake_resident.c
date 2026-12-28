@@ -75,6 +75,9 @@
 #if defined(UWAKE_QTEST_ALB) && (!defined(UWAKE_QTEST) || !defined(UWAKE_MODE_A))
 #error "UWAKE_QTEST_ALB is a QEMU mode A build only (uwake28)"
 #endif
+#if defined(UWAKE_QTEST_AGP) && (!defined(UWAKE_QTEST) || !defined(UWAKE_MODE_A) || defined(UWAKE_QTEST_ALB))
+#error "UWAKE_QTEST_AGP is a QEMU mode A build without UWAKE_QTEST_ALB (uwake29)"
+#endif
 
 #ifdef UWAKE_MODE_B
 #define kUwVer   "1.0d1"
@@ -91,9 +94,19 @@
    15-inch aluminum PowerBook G4, 1.5 GHz) only, the four pieces that its sleep and wake need (uwake28, above
    RestoreHandler); every other Mac logs one line and runs 1.0.1's code. Tested on that PowerBook as 1.1d1 through every
    sleep of its test runs since; the release changes only the version. (kUwMode below is unchanged: Lg cuts that line at
-   300 characters already, so uwake28 prints its own lines.) */
-#define kUwVer   "1.1"
-#define kUwTag   "uwake28A"
+   300 characters already, so uwake28 prints its own lines.)
+   2.0 (built 2026-12-27): uwake36A is 1.1's code plus
+     - on every Mac: the _NMInstall patch (uwake15, uwake21) goes in at start-up and no longer in the first pass. Set in
+       a pass it was ONE program's patch: whenever another program was in front, a driver's silent requests counted as
+       activity again, and the Mac only dimmed its screen and never took an idle sleep (uwake36, at SpyInstall);
+     - on every Mac but the two laptops below, with a Radeon 9500 to 9800 card on Apple's AGP bridge 0x0034: the AGP link
+       turned on again after each wake (uwake29, above AlbInstall). Mac OS 9 leaves it off, and 3D then stops;
+     - 1.1's pieces for the PowerBook5,4 (uwake28) on a second model, the iBook G4 14-inch Mid 2005 (PowerBook6,7), with its
+       own GPU ID (uwake30, kAlbRows), and there with the AGP link's fast writes off: after each wake (uwake31), from the
+       first pass on (uwake32), and announced to the 3D engine at start-up by a Gestalt value (uwake35).
+   The numbers in between (uwake29 to uwake35; 1.2 and 2.0d1 to 2.0d5 in the log's lines) were test builds. */
+#define kUwVer   "2.0"
+#define kUwTag   "uwake36A"
 #define kUwMode  "A, keep Apple's stack alive, as on KeyLargo: at the demand (250, after Apple's suspend) the NEC armed to keep its state (PME, D3hot), with remote wakeup on the keyboard's function (uwake11); at the wake D0 first, a restore only if it was lost, interrupts at 350; servers put away before every chosen or idle sleep (uwake12), except an idle sleep Mac OS refuses for sharing (uwake13); a visible EHCI that no driver runs no longer stops it (uwake19); a RUNNING EHCI is suspended and halted at the demand and resumed at the wake (uwake20); a silent Notification Manager request (no mark, icon, sound or text) no longer counts as activity (uwake21)"
 #endif
 
@@ -2392,11 +2405,19 @@ static void KwEnable(void)                 /* 350 at the wake: Apple's level 0 h
     }
 }
 
-/* ============================================================== uwake28 (1.1): the AlBook, PowerBook5,4 only */
+/* ============================ uwake28 (1.1): the PowerBook5,4 ("AlBook" in the log); and (2.0) the PowerBook6,7 ("iBook") */
+/* uwake30 (2.0): and the iBook G4 14-inch Mid 2005, PowerBook6,7 (kAlbRows, below). Everything this section says of the
+   PowerBook5,4 holds there, with the iBook's own GPU ID, and with no CardBus bridge (3 finds none and says so). Why the
+   same pieces [measured: the two Macs' device trees]: the same Intrepid I/O; usb@1A the one "usb" node with an
+   AAPL,clock-id, whose clock data is the PowerBook's byte for byte; the Mobility Radeon 9550 (0x4E561002) on the same
+   AGP bridge (uni-north-agp, 0x0034); Apple's display driver ATY,Snowy, a sibling of the PowerBook's ATY,Jasper. And the
+   iBook's first sleep, with its patched ROM and CPU plug-in but without Sleep Assistant, went dark with no pulsing light
+   and no wake, as the PowerBook's first did before piece 1. */
 /* Sleep Assistant 1.1 (user, 2026-12-16: "Go to SA 1.1"). On a PowerBook5,4 (the 15-inch aluminium PowerBook G4 with
    the Mobility Radeon 9700), and only there, 1.1 does the four things Sleep Trace (a test extension written to find
    what this PowerBook's sleep and wake need) does that they need, each proven on it in Sleep Trace's runs [measured].
-   Any other Mac reads its model at the first task-level pass, logs one line, and runs 1.0.1's code unchanged.
+   Any other Mac reads its model at the first task-level pass, logs one line, and runs 1.0.1's code unchanged. (2.0 adds
+   the PowerBook6,7, above, and piece 4 for other Macs with a Radeon 9500 to 9800: uwake29, below.)
    The rules, fixed before 1.1's first run (AlBook run 39):
    1. usb@1A's "power managed" bit (Sleep Trace 1.1: run 13's sleep hung in usb@1A's clock-off; run 15's, the bit
       cleared, completed). At the first task-level pass, or at the first sleep's put-away hook if no pass ran before
@@ -2446,17 +2467,29 @@ static void KwEnable(void)                 /* 350 at the wake: Apple's level 0 h
    any pass installs no late look (no handler is added inside HandleSleep): that boot uses the fallback.
    QEMU (UWAKE_QTEST_ALB only): the model is not checked, QEMU's VGA (1234:1111) stands in for the GPU, and the
    simulated cycle zeroes its config before the restore (run 23's W); there is no CardBus bridge, AGP or clock-id node. */
-#define kAlbModel   "PowerBook5,4"
-#define kAlbGpuVD   0x4E501002UL           /* the Mobility Radeon 9700 (RV360): config 0x00, device << 16 | vendor */
+/* uwake30: the models the pieces run on. Each row: the "model" property, the log's name for it, and its GPU's config
+   0x00 (device << 16 | vendor); uwake31: whether the AGP link goes on after a wake with fast writes off (AgpFwOff). */
+#ifndef UWAKE_QTEST_ALB                    /* (that QEMU build takes every Mac for the AlBook: no model is looked up) */
+typedef struct { const char *model; const char *name; unsigned long gpuVD; unsigned char fwOff; } AlbRow;
+static const AlbRow kAlbRows[] = {
+    { "PowerBook5,4", "AlBook", 0x4E501002UL, 0 },    /* the Mobility Radeon 9700 (RV360); fast writes on after its wakes
+                                                         [measured: nothing drawn after them was damaged] */
+    { "PowerBook6,7", "iBook",  0x4E561002UL, 1 },    /* the Mobility Radeon 9550; fast writes off (AgpFwOff), and from
+                                                         the first pass on (AgpFwOffNow) */
+};
+#define kAlbRowN    ((short)(sizeof kAlbRows / sizeof kAlbRows[0]))
+#endif
 #define kAlbQGpuVD  0x11111234UL           /* QEMU's VGA (UWAKE_QTEST_ALB only) */
 #define kAlbCbVD    0xAC56104CUL           /* TI's PCI1510 */
 #define kAlbLatePrio 2199UL                /* the late look: one below "display" (2200), above "uni-north-agp" (2100) */
 
 static Boolean       gAlbTried;            /* AlbInstall ran (the first pass, or a hook before any pass) */
-static Boolean       gAlbOn;               /* a PowerBook5,4 (or QEMU's test): the pieces below, as each one's line says */
+static Boolean       gAlbOn;               /* a model in kAlbRows (or QEMU's test): the pieces below, as each one's line says */
 static Boolean       gAlbLate;             /* the late look is in the list after our enable handler and before the first
                                               display driver: it puts the GPU back (else slots 0 and 1 do: AlbOrder) */
 static char          gAlbModel[48];
+static const char   *gAlbName = "AlBook";  /* uwake30: its row's name, for the log ("AlBook" in QEMU's test) */
+static unsigned char gAlbFwOff;            /* uwake31: its row's fwOff (0 in QEMU's test) */
 static unsigned long gAlbVD;               /* the GPU's expected config 0x00 */
 static UInt32        gAlbSleeps;           /* put-away hooks that read B */
 static UInt32        gAlbWakeN, gAlbWakeLogged;   /* wakes AlbWake(0) saw; wakes AlbAfterWake reported */
@@ -3775,6 +3808,61 @@ static RegEntryID gAgpBr;            /* the AGP bridge, found at the first pass 
 static Boolean    gAgpBrIn = false;
 static AgpRec     gAgp;
 
+#ifdef UWAKE_QTEST_AGP
+/* uwake29, QEMU only (compiled into no other build): QEMU's Mac has no AGP, so two functions of its one PCI bus stand in:
+ * the VGA (1234:1111) for the card, and KeyLargo's mac-io (106B:0022) for the AGP bridge (QEMU's own host bridge has no
+ * entry in the Name Registry). For the AGP part alone they get the FW800's IDs, a class and an AGP capability each, and
+ * the three words it writes live here, not in QEMU's devices. Everything else is read from QEMU. QaWake leaves the words
+ * as OS 9's AGP driver leaves them after a wake. The two defines after it put QaRead and QaWrite in AgpRd's and AgpWr's
+ * calls, the AGP part's only config calls, whose text stays Sleep Trace's; they are undefined again right after AgpWr. */
+static unsigned long gQaGpu = 0x07000314UL, gQaBr = 0x00000314UL, gQaGart = 0x00000100UL;
+static short         gQaWrites = 0, gQaBad = 0;      /* writes to the three words; writes anywhere else (none is due) */
+static short QaWho(RegEntryID *e)                    /* 1 the VGA (the card), 2 the mac-io (the bridge), 0 another */
+{
+    UInt32 id = 0;
+    if (ExpMgrConfigReadLong(e, (LogicalAddress)0, &id) != noErr) return 0;
+    return id == 0x11111234UL ? 1 : id == 0x0022106BUL ? 2 : 0;
+}
+static OSStatus QaRead(RegEntryID *e, LogicalAddress off, UInt32 *v)
+{
+    short         w = QaWho(e);
+    unsigned long o = (unsigned long)off;
+    OSStatus      x = ExpMgrConfigReadLong(e, off, v);
+    if (x != noErr || w == 0) return x;
+    if (o == 0x00UL)      *v = w == 1 ? 0x41501002UL : 0x0034106BUL;
+    else if (o == 0x08UL) *v = w == 1 ? 0x03000000UL : 0x06000000UL;  /* a display, a host bridge */
+    else if (o == 0x04UL) *v |= 0x00100000UL;                         /* the status half: there is a capability list */
+    else if (o == 0x34UL) *v = w == 1 ? 0x50UL : 0x80UL;
+    else if (w == 1) {
+        if (o == 0x50UL)      *v = 0x00025801UL;                      /* power management, then 0x58 */
+        else if (o == 0x58UL) *v = 0x00200002UL;                      /* AGP 2.0, the last */
+        else if (o == 0x5CUL) *v = 0x2F000217UL;
+        else if (o == 0x60UL) *v = gQaGpu;
+    } else {
+        if (o == 0x80UL)      *v = 0x00200002UL;
+        else if (o == 0x84UL) *v = 0x1F000217UL;
+        else if (o == 0x88UL) *v = gQaBr;
+        else if (o == 0x8CUL) *v = 0x00000000UL;
+        else if (o == 0x90UL) *v = 0x00000000UL;
+        else if (o == 0x94UL) *v = gQaGart;
+    }
+    return noErr;
+}
+static OSStatus QaWrite(RegEntryID *e, LogicalAddress off, UInt32 v)
+{
+    short         w = QaWho(e);
+    unsigned long o = (unsigned long)off;
+    if (w == 1 && o == 0x60UL)      { gQaGpu = v; gQaWrites++; }
+    else if (w == 2 && o == 0x88UL) { gQaBr = v; gQaWrites++; }
+    else if (w == 2 && o == 0x94UL) { gQaGart = v; gQaWrites++; }
+    else gQaBad++;
+    return noErr;
+}
+static void QaWake(void) { gQaGpu &= ~0x110UL; gQaBr &= ~0x110UL; gQaGart |= 0x00010000UL; }
+#define ExpMgrConfigReadLong  QaRead
+#define ExpMgrConfigWriteLong QaWrite
+#endif
+
 /* One config word; the first failed call's error kept, with the step it came in. FFFFFFFF when it failed. */
 static unsigned long AgpRd(AgpRec *a, RegEntryID *e, unsigned long off)
 {
@@ -3796,6 +3884,10 @@ static Boolean AgpWr(AgpRec *a, RegEntryID *e, unsigned long off, unsigned long 
     }
     return true;
 }
+#ifdef UWAKE_QTEST_AGP
+#undef ExpMgrConfigReadLong
+#undef ExpMgrConfigWriteLong
+#endif
 
 /* An AGP command word written and read back until it reads as written, at most kAgpTries times: written again each
  * time (again: the bridge, Linux's loop in uninorth_agp_enable), or written once and read again (the GPU, OS 9's
@@ -4365,6 +4457,9 @@ static Boolean AlbGpuLaunch(void)
     return true;
 }
 
+/* uwake30: no PCI1510 on this Mac at all (the iBook has no PC Card slot): the log says "none here", not "not saved". */
+static Boolean gCbNone = false;
+
 /* 3's launch: the bridge found, its config read and checked (Sleep Trace's CbLocate's rules), its words L. */
 static Boolean AlbCbLaunch(void)
 {
@@ -4375,6 +4470,7 @@ static Boolean AlbCbLaunch(void)
 
     gCbFound = false;
     if (!AlbFindFn(kAlbCbVD, &gCbId, &n) || n != 1) {
+        gCbNone = (n == 0);
         B(); T("  "); T(n == 0 ? "" : "!! "); T("uwake28 CardBus: "); D((long)n); T(" PCI functions are TI's PCI1510 (0x");
         H(kAlbCbVD, 8); T(n == 0 ? "): none here, nothing to put back" : "; one needed): NOT saved or put back at the wake"); Ln();
         return false;
@@ -4417,6 +4513,8 @@ static Boolean AlbCbLaunch(void)
     return true;
 }
 
+static void AgpFwOff(AgpRec *a, const char *who);  /* (uwake31, with uwake29's part below) */
+
 /* 4's launch, after 2's (the GPU's AGP capability). */
 static void AlbAgpLaunch(void)
 {
@@ -4433,9 +4531,349 @@ static void AlbAgpLaunch(void)
     if (s.err != noErr) { T("; !! a config read failed in the search (error "); D((long)s.err); T(")"); }
     Ln();
     AgpLaunch(&gAgp);
+    if (gAlbFwOff) AgpFwOff(&gAgp, gAlbName);      /* uwake31: the iBook's row (below) */
+}
+
+/* ============================================================== uwake29: the AGP link after a wake, other Macs */
+/* WHY: on a Power Mac G4 MDD FireWire 800 with a Radeon 9600, four sleeps woke, and the first 3D after them hung the GPU's
+   command processor within five frames, with the registers seen on the PowerBook5,4 before its piece 4. The cause there
+   was the AGP link: OS 9's own AGP driver turns it off for a sleep and never on again. The FW800's AGP driver is the
+   PowerBook's byte for byte (its ROM's 'ndrv' -16800, only the build date differs), and its bridge is the same
+   uni-north-agp, 0x0034.
+   WHAT: the PowerBook's piece 4 (above), alone, for a Mac chosen by what is in it and not by its model:
+     - the graphics card is an R3xx (Radeon 9500 to 9800, Mobility 9550 to 9700: the same rule as our 2D extension's, ATI
+       R3xx 2D Accelerator) with an AGP capability,
+     - and Apple's uni-north-agp 0x0034 is a host bridge on its bus.
+   Then AgpLaunch's launch rules, and after each wake AgpPutBack's own: only when AGP was on at both ends at launch and is
+   off at both now, all else as at launch. That code is Sleep Trace's, unchanged.
+   ONLY AN R3xx, because only these were measured, with our 3D engine. Any other graphics card came with its maker's own
+   drivers, which have lived with AGP off after every wake; what they do when it comes on again was never tried. Such a
+   card is named in the log, from the Name Registry alone, and its link is neither read nor touched.
+   The card is found by its properties, as AlbFindFn does; the config space is read of the R3xx card and of the functions
+   on its own bus only (a device whose clock Mac OS has stopped need not answer).
+   Nothing here runs in the wake's device loop, adds a handler, or reads or writes anything at a sleep.
+   LEVEL: the first pass (or the first sleep's hook, before the sleep) and the first pass after a wake: TASK LEVEL. */
+#define kVendorATI   0x1002UL
+#define kAgpMaxGpu   4
+static Boolean gAgpOther = false;        /* not in kAlbRows, and a card and its bridge were found: piece 4 runs here */
+
+#ifndef UWAKE_QTEST_ALB                  /* (that QEMU build takes every Mac for the AlBook: no other Mac's install) */
+/* The R3xx family by device-id, as ATI R3xx 2D Accelerator has it (MacOS9-Radeon-R3xx, qd-accel/r3qa.c). */
+static Boolean AgpIsR3xx(unsigned long dev)
+{
+    return (dev >= 0x4144UL && dev <= 0x4157UL) || (dev >= 0x4E44UL && dev <= 0x4E57UL);
+}
+
+/* The R3xx card on Apple's AGP bridge: true with gGpuId, gAgpBr and gAgp's bOff, gOff and bId set. The cards are
+ * gathered first and each one's bus is searched after, so only one walk of the Name Registry is open at a time. */
+static Boolean AgpFindGpu(void)
+{
+    RegEntryIter  it;
+    RegEntryID    node, card[kAgpMaxGpu];
+    unsigned char off[kAgpMaxGpu];
+    AgpRec        s;
+    OSStatus      err;
+    Boolean       done = false, got = false;
+    short         n = 0, k, nBr;
+    char          path[256], name[32];
+
+    memset(&s, 0, sizeof(s));
+    err = RegistryEntryIterateCreate(&it);
+    if (err != noErr) {
+        B(); T("    !! the Name Registry walk could not start (error "); D((long)err); T(")"); Ln();
+        return false;
+    }
+    for (;;) {
+        unsigned long hi = 0, v = 0, d = 0, cls = 0;
+        long          nr = -1, pn = -1;
+        Boolean       vid = false, r3;
+        RegistryEntryIDInit(&node);
+        err = RegistryEntryIterate(&it, kRegIterContinue, &node, &done);
+        if (err != noErr || done) { RegistryEntryIDDispose(&node); break; }
+        if (IsPciFunction(&node, &hi, &nr, &vid) && PropBytes(&node, "vendor-id", &v, 4, &pn) && pn == 4 &&
+            PropBytes(&node, "device-id", &d, 4, &pn) && pn == 4) {
+            v &= 0xFFFFUL;
+            d &= 0xFFFFUL;
+#ifdef UWAKE_QTEST_AGP
+            if (v == 0x1234UL && d == 0x1111UL) { v = kVendorATI; d = 0x4150UL; }     /* QEMU's VGA, as QaRead has it */
+#endif
+            r3 = v == kVendorATI && AgpIsR3xx(d);
+            if (r3 || (((hi >> 8) & 7UL) == 0 && PropBytes(&node, "class-code", &cls, 4, &pn) && pn == 4 &&
+                       ((cls >> 16) & 0xFFUL) == 0x03UL)) {                    /* (a card's second function: not named) */
+                path[0] = 0;
+                (void)GetNodePath(&node, path, (short)sizeof(path));
+                B(); T("    graphics card "); T(path[0] ? Leaf(path) : "?"); T(" (device "); D((long)((hi >> 11) & 0x1FUL));
+                T(", function "); D((long)((hi >> 8) & 7UL)); T("), "); H(v, 4); T(":"); H(d, 4);
+                if (!r3) T(": not an R3xx (Radeon 9500 to 9800), its link is left alone");
+                else {
+                    unsigned char cap = AgpCapOf(&s, &node);
+                    if (!cap) T(": an R3xx, no AGP capability");
+                    else {
+                        T(": an R3xx, AGP capability at 0x"); H(cap, 2);
+                        if (n >= kAgpMaxGpu) T("; !! one card too many, not looked at");
+                        else {
+                            RegistryEntryIDInit(&card[n]);
+                            if (RegistryEntryIDCopy(&node, &card[n]) == noErr) off[n++] = cap;
+                            else T("; !! its entry could not be copied");
+                        }
+                    }
+                }
+                Ln();
+            }
+        }
+        RegistryEntryIDDispose(&node);
+    }
+    RegistryEntryIterateDispose(&it);
+
+    for (k = 0; k < n; k++) {
+        if (!got) {
+            RegistryEntryIDInit(&gGpuId);
+            if (RegistryEntryIDCopy(&card[k], &gGpuId) == noErr) {
+                gAgp.gOff = off[k];
+                AgpFindBridge(&gAgp, &s, &nBr, name, (short)sizeof(name));
+                got = gAgpBrIn && gAgp.bId == kUniNAgp2;
+                if (!got) {
+                    if (gAgpBrIn) RegistryEntryIDDispose(&gAgpBr);
+                    gAgpBrIn = false;
+                    gAgp.bOff = gAgp.gOff = 0;
+                    gAgp.bId = 0;
+                    RegistryEntryIDDispose(&gGpuId);
+                }
+            }
+        }
+        RegistryEntryIDDispose(&card[k]);
+    }
+    if (s.err != noErr) { B(); T("    !! a config read failed in the search (error "); D((long)s.err); T(")"); Ln(); }
+    return got;
+}
+
+/* AlbInstall's part for a Mac that is not in kAlbRows (2.0: neither a PowerBook5,4 nor a PowerBook6,7). */
+static void AgpOtherInstall(void)
+{
+    memset(&gAgp, 0, sizeof(gAgp));
+    gAgpBrIn = false;
+    LnText("=== uwake29 the AGP link: OS 9's AGP driver leaves it off after a wake, and an R3xx card's 3D then hangs");
+    gAgpOther = AgpFindGpu();
+    if (gAgpOther) AgpLaunch(&gAgp);
+    Lg("=== uwake29 the AGP link: %s", !gAgpOther ? "no R3xx card on Apple's AGP bridge 0x0034 here: nothing to do"
+       : gAgp.lOk ? "ARMED: turned on again after each wake, as at launch"
+       : "!! NOT armed: a launch rule fails (above): it stays as each wake leaves it");
+}
+#endif
+
+/* The AGP link at the first pass after a wake: the log on the disk first, then Sleep Trace's put-back and its lines. */
+static void AgpAfterWake(void)
+{
+    if (!LogSync()) {
+        LnText("  !! the log could not be put on the disk: the AGP link not read or touched");
+        gAgp.did = gAgp.undid = 0;
+        gAgp.st = kTsNoLog;
+        return;
+    }
+    AgpPutBack(&gAgp);
+    AgpLog(&gAgp);
+}
+
+/* ============================================================== uwake31 (2.0d2): fast writes off, the iBook's row
+   WHY: the iBook slept and woke, and the AGP link went on again at the launch words (fast writes on, as OS 9's AGP driver
+   turns them on at start-up). Then what the CPU drew was damaged: the Finder's windows drawn after that, in short runs of
+   wrong pixels, and Unreal Tournament was unplayable. Not damaged: the desktop picture, drawn at the wake before the link
+   was on; the menu bar's clock, redrawn after it; and the 3D engine's ring, 1.58 million words that the CPU wrote 4 bytes
+   at a time after it, which the GPU ran without a hang. Textures go to video memory 8 bytes at a time. The PowerBook5,4
+   and the FW800 run the launch words after every wake with nothing damaged.
+   Linux never turns fast writes on with Apple's bridge, nor with any Radeon. After a laptop's sleep it also restores the
+   GPU's own fast-write, bus, AGP and host path registers as they were before it; whether OS 9's display driver does is
+   not known.
+   WHAT: the words the put-back writes (a->bl, a->gl) lose the fast-write bit. Every rule and step of the put-back stays
+   Sleep Trace's; its lines then call these words the launch words. Nothing is written here: until the first sleep the
+   link runs as OS 9 started it. Only a row whose fwOff is set calls this (AlbAgpLaunch).
+   LEVEL: the first pass (or the first sleep's hook): TASK LEVEL. */
+static void AgpFwOff(AgpRec *a, const char *who)
+{
+    unsigned long b0 = a->bl, g0 = a->gl;
+    if (!a->lOk) return;                       /* not armed (AgpLaunch said why): nothing is put back */
+    if (!((b0 | g0) & kAgpCmdFw)) {
+        Lg("  uwake31 (2.0d2) %s: fast writes already off at launch (the bridge 0x%08lX, the GPU 0x%08lX): the AGP link "
+           "goes on after each wake as at launch", who, b0, g0);
+        return;
+    }
+    a->bl = b0 & ~kAgpCmdFw;
+    a->gl = g0 & ~kAgpCmdFw;
+    Lg("  uwake31 (2.0d2) %s: after each wake the AGP link goes on with fast writes OFF, as Linux runs Apple's bridge and "
+       "every Radeon: the bridge 0x%08lX -> 0x%08lX, the GPU 0x%08lX -> 0x%08lX (below, these are the launch words)",
+       who, b0, a->bl, g0, a->gl);
+}
+
+/* ============================================================== uwake32 (2.0d3): fast writes off from the start, the
+   iBook's row
+   WHY: with fast writes off after each wake (uwake31) the drawing came back clean at 4 of 4 wakes. Then the first 3D start
+   after such a wake froze the iBook in its first frames, 3 of 3, with a 3D engine whose every earlier start on this iBook
+   had run with fast writes on: OS 9's AGP driver turns them on at start-up. So the iBook now runs without them from the
+   first pass on, before any sleep: 3D then starts on the same link before a sleep and after it. The 3D engine has to know
+   it (uwake35, below).
+   WHAT: once, at the first pass (never in a sleep's hook), after AgpFwOff made the words: each end's fast-write bit
+   cleared on the live link, nothing else in either word changed, AGP left on. The bridge's first, so that no fast write
+   goes to a GPU that no longer takes them: written until it reads back so (the put-back's loop, at most 1000 writes).
+   Then the GPU's: written once, read back until so (at most 1000 reads). Only when the launch rules hold, an end has
+   fast writes on, and both ends and GART_CTRL read as at launch (fast writes aside); the plan goes to the disk first
+   (LogSync), or nothing is written. If the bridge's does not read back, its word as read is written back the same way
+   and the GPU's is not touched. If the GPU's does not, it is left: the bridge sends no fast writes now, so a GPU that
+   would still take them is harmless. AgpRec's error and step fields are left as AgpLaunch left them, for the put-back.
+   LEVEL: TASK LEVEL (AlbInstall at the first pass: the put-back's own config calls, and LogSync). */
+static void AgpFwOffSteps(AgpRec *a, unsigned long b, unsigned long g)
+{
+    short         nb = 0, ng = 0, nu = 0;
+    unsigned long rb, rg, ru;
+    OSStatus      e1;
+    if (b & kAgpCmdFw) {                        /* 1: the bridge's, so that it sends no fast writes from here */
+        a->step = 1;
+        rb = AgpCmdWr(a, &gAgpBr, (unsigned long)a->bOff + 8UL, a->bl, true, &nb);
+        B(); T("    1: the bridge read back 0x"); H(rb, 8); T(" after "); D((long)nb); T(" write(s)");
+        if (rb != a->bl) {
+            e1 = a->err;
+            a->err = noErr;                     /* the write-back counts its own errors (as AgpUndo) */
+            ru = AgpCmdWr(a, &gAgpBr, (unsigned long)a->bOff + 8UL, b, true, &nu);
+            T(": !! NOT as written");
+            if (e1 != noErr) { T(" (a config call failed, error "); D((long)e1); T(")"); }
+            Ln();
+            B(); T("    !! its word as read, 0x"); H(b, 8); T(", written back: read back 0x"); H(ru, 8); T(" after ");
+            D((long)nu); T(ru == b ? " write(s), as before" : " write(s), !! NOT as before"); T("; the GPU's not touched");
+            Ln();
+            return;                             /* the bridge's did not take: the GPU's stays as it is */
+        }
+        T(": as written"); Ln();
+    }
+    if (g & kAgpCmdFw) {                        /* 2: the GPU's */
+        a->step = 2;
+        rg = AgpCmdWr(a, &gGpuId, (unsigned long)a->gOff + 8UL, a->gl, false, &ng);
+        B(); T("    2: the GPU read back 0x"); H(rg, 8); T(" after "); D((long)ng); T(" read(s)");
+        T(rg == a->gl ? ": as written" : ": !! NOT as written; left so (the bridge sends no fast writes now)");
+        if (a->err != noErr) { T(" (a config call failed, error "); D((long)a->err); T(")"); }
+        Ln();
+    }
+}
+
+static void AgpFwOffNow(AgpRec *a, const char *who)
+{
+    OSStatus      e0 = a->err;
+    short         s0 = a->step, s1 = a->errStep;
+    unsigned long b, g, c;
+    char          ts[24];                       /* the plan's time: a 3D start's log is read against it */
+    if (!a->lOk) return;                        /* not armed (AgpLaunch said why): nothing is touched, nothing said */
+    a->err = noErr;
+    a->step = 0;
+    AgpRead3(a, &b, &g, &c);
+    if (a->err != noErr) {
+        B(); T("  !! uwake32 (2.0d3) "); T(who); T(": fast writes NOT turned off now: a config read failed (error ");
+        D((long)a->err); T(")"); Ln();
+    } else if (!((b | g) & kAgpCmdFw)) {
+        ;                                       /* off at launch already: AgpFwOff said so */
+    } else if ((b & ~kAgpCmdFw) != a->bl || (g & ~kAgpCmdFw) != a->gl || c != a->cl) {
+        B(); T("  !! uwake32 (2.0d3) "); T(who); T(": fast writes NOT turned off now: the link reads other than at launch");
+        T(" (the bridge 0x"); H(b, 8); T(", the GPU 0x"); H(g, 8); T(", GART_CTRL 0x"); H(c, 8); T(")"); Ln();
+    } else {
+        LgStamp(ts, (int)sizeof ts);
+        B(); T("  uwake32 (from 2.0d3: iBook runs 23 to 26) "); T(who); T(", "); T(ts);
+        T(": fast writes off from the start, before");
+        T(" any sleep: the bridge 0x"); H(b, 8); T(" -> 0x"); H(a->bl, 8); T(" first, then the GPU 0x"); H(g, 8);
+        T(" -> 0x"); H(a->gl, 8); T("; AGP stays on"); Ln();
+        if (!LogSync()) LnText("  !! uwake32: fast writes NOT turned off now: the log could not be put on the disk first");
+        else {
+            AgpFwOffSteps(a, b, g);
+            a->err = noErr;
+            AgpRead3(a, &b, &g, &c);
+            B(); T("    the bridge now 0x"); H(b, 8); T(" ("); AgpCmdText(b, a->bsl); T(")"); Ln();
+            B(); T("    the GPU now 0x"); H(g, 8); T(" ("); AgpCmdText(g, a->gsl); T(")"); Ln();
+            B(); T("    GART_CTRL now 0x"); H(c, 8); T(" ("); GartText(c);
+            T(c == a->cl ? "), as at launch" : "), !! NOT as at launch"); Ln();
+        }
+    }
+    a->err = e0;                                /* AgpRec as AgpLaunch left it, for the put-back after a wake */
+    a->step = s0;
+    a->errStep = s1;
+}
+
+/* uwake32: the AGP link as a sleep found it, on the iBook's row (the put-away hook, before OS 9's AGP driver turns it
+   off). A game played since the first pass ran on what this reads: the line says whether fast writes were still off at
+   the end of it (nothing else here writes the two words, and OS 9's AGP driver only at its open and at a sleep). Reads
+   only; AgpRec as it was. TASK LEVEL (AlbAtSleep). */
+static void FwWord(unsigned long v)
+{
+    T(v == 0xFFFFFFFFUL ? "not read" : (v & kAgpCmdFw) ? "fast writes ON" : "fast writes off");
+    if (v != 0xFFFFFFFFUL && !(v & kAgpCmdAgp)) T(", AGP OFF");
+}
+static void AgpAtSleepLog(AgpRec *a, const char *who, unsigned long n)
+{
+    OSStatus      e0 = a->err;
+    short         s0 = a->step, s1 = a->errStep;
+    unsigned long b, g, c;
+    a->err = noErr;
+    AgpRead3(a, &b, &g, &c);
+    B(); T("  uwake32 (2.0d3) "); T(who); T(" at this sleep (#"); D((long)n); T("): the AGP link as it found it: the bridge 0x");
+    H(b, 8); T(" ("); FwWord(b); T("), the GPU 0x"); H(g, 8); T(" ("); FwWord(g); T("), GART_CTRL 0x"); H(c, 8);
+    if (a->err != noErr) { T(" (a config read failed, error "); D((long)a->err); T(")"); }
+    Ln();
+    a->err = e0; a->step = s0; a->errStep = s1;    /* AgpRec as it was, for the put-back after this sleep */
+}
+
+/* The first pass after a wake, on a Mac that is not in kAlbRows (AlbAfterWake does it there). */
+static void AgpOtherAfterWake(void)
+{
+    if (!gAgpOther) return;
+    Lg("");
+    Lg("=== uwake29 the AGP link, wake %lu", (unsigned long)gWakeN);
+    AgpAfterWake();
+#ifdef UWAKE_QTEST_AGP
+    Lg("  uwake29 QEMU test: %d writes to the three words, %d anywhere else; they read GPU 0x%08lX, bridge 0x%08lX, "
+       "GART_CTRL 0x%08lX", (int)gQaWrites, (int)gQaBad, gQaGpu, gQaBr, gQaGart);
+#endif
+    Lg("=== uwake29 the AGP link, wake %lu: %s", (unsigned long)gWakeN,
+       gAgp.st == kTsDone ? "TURNED ON AGAIN, as at launch" : gAgp.st == kTsEqual ? "on, as at launch: nothing to do"
+       : "!! NOT turned on (above): 3D may hang until a restart");
+    LogFlush();
 }
 
 static OSStatus AlbLateInstall(UInt32 prio);     /* (with SA's other handlers' installation, below) */
+
+/* uwake35 (2.0): Gestalt 'UwFw' = 1, registered at the install (at start-up), on a Mac whose row turns the AGP link's
+ * fast writes off at the first pass (the iBook's: AgpFwOffNow). That pass comes 11 to 18 s after the install, when the
+ * Notification Manager first gives SA task time, and a game's start can starve it longer (16.9 s in one test). The 3D
+ * engine (ATI R3xx 3D Accelerator, MacOS9-Radeon-R3xx, rave/rv_main.c, FwGate) reads this word whenever a program makes a
+ * 3D context and counts fast writes as off from the start where it is set, so a game started before the pass is never
+ * drawing in a way that needs them when they go off. Every other Mac (no row, or a row that keeps fast writes on): no
+ * word, nothing said, the engine's own read decides. QEMU's test
+ * (UWAKE_QTEST_ALB) takes every Mac for the AlBook, whose fast writes stay on: it registers nothing and says so. Called
+ * only once SA is installed (gInstalled), so a Mac on which SA installs nothing, and so never turns fast writes off, has
+ * no word either. TASK LEVEL (kInitialize, at boot: InstallHandlers) */
+#define kUwFwGestalt  0x55774677UL         /* 'UwFw' (rv_main.c kSaFwGestalt) */
+static void SaFwGestalt(void)
+{
+#ifdef UWAKE_QTEST_ALB
+    Lg("  uwake35 (2.0) Gestalt 'UwFw': not registered (QEMU's test takes every Mac for the AlBook, whose fast writes "
+       "stay on)");
+#else
+    RegEntryID dt;
+    char       model[48];
+    long       n = -1, got = 0;
+    short      row;
+    OSErr      e;
+    model[0] = 0;
+    RegistryEntryIDInit(&dt);
+    if (RegistryCStrEntryLookup(NULL, "Devices:device-tree", &dt) == noErr) {
+        if (PropBytes(&dt, "model", model, (long)sizeof model - 1, &n) && n > 0) model[n] = 0;
+        else model[0] = 0;
+        RegistryEntryIDDispose(&dt);
+    }
+    for (row = 0; row < kAlbRowN && strcmp(model, kAlbRows[row].model) != 0; row++) {}
+    if (row >= kAlbRowN || !kAlbRows[row].fwOff) return;
+    e = NewGestaltValue((OSType)kUwFwGestalt, 1L);
+    if (e == gestaltDupSelectorErr) e = ReplaceGestaltValue((OSType)kUwFwGestalt, 1L);   /* a second copy of SA */
+    if (Gestalt((OSType)kUwFwGestalt, &got) != noErr) got = -1;
+    Lg("  uwake35 (2.0) %s (%s): Gestalt 'UwFw' %s (error %d, reads back %ld): its row turns fast writes off at the first "
+       "pass, and this tells the 3D engine so from the start", kAlbRows[row].name, model,
+       e == noErr && got == 1 ? "registered" : "!! NOT registered", (int)e, got);
+#endif
+}
 
 /* TASK LEVEL, once: the first pass, or the first sleep's hook if it comes first (atHook: then no late look is added,
  * inside HandleSleep). The model decides everything. */
@@ -4443,6 +4881,7 @@ static void AlbInstall(Boolean atHook)
 {
     RegEntryID dt;
     long       n = -1;
+    short      row = 0;
     THz        z;
     Boolean    gpu = false, cb = false;
     OSStatus   lateErr = 1;
@@ -4456,22 +4895,31 @@ static void AlbInstall(Boolean atHook)
         RegistryEntryIDDispose(&dt);
     }
 #ifdef UWAKE_QTEST_ALB
+    (void)row;
     gAlbVD = kAlbQGpuVD;
     gGpuResetTest = true;
     Lg("");
     Lg("=== uwake28 (1.1) QEMU TEST (UWAKE_QTEST_ALB): model %s taken as the AlBook; QEMU's VGA stands in for the GPU, "
        "and the simulated cycle zeroes its config before the restore", gAlbModel[0] ? gAlbModel : "?");
 #else
-    if (strcmp(gAlbModel, kAlbModel) != 0) {
-        Lg("  uwake28: model %s, not a %s: the AlBook's pieces stay off (1.1 runs as 1.0.1 here)",
-           gAlbModel[0] ? gAlbModel : "?", kAlbModel);
+    for (row = 0; row < kAlbRowN && strcmp(gAlbModel, kAlbRows[row].model) != 0; row++) {}
+    if (row >= kAlbRowN) {
+        Lg("  uwake28: model %s, neither a PowerBook5,4 nor a PowerBook6,7: the laptops' pieces stay off, but for the AGP "
+           "link (uwake29, below)", gAlbModel[0] ? gAlbModel : "?");
+        AgpOtherInstall();
         LogFlush();
         return;
     }
-    gAlbVD = kAlbGpuVD;
+    gAlbVD = kAlbRows[row].gpuVD;
+    gAlbName = kAlbRows[row].name;
+    gAlbFwOff = kAlbRows[row].fwOff;
     Lg("");
-    Lg("=== uwake28 (1.1) AlBook, %s: usb@1A's bit now; at the wake the CardBus bridge's config (the restore handler) and "
-       "the GPU's (the late look, before the display driver); the AGP link after it (the first task-level pass)", gAlbModel);
+    Lg("=== uwake28 (1.1) %s, %s: usb@1A's bit now; at the wake the CardBus bridge's config (the restore handler) and "
+       "the GPU's (the late look, before the display driver); the AGP link after it (the first task-level pass)", gAlbName,
+       gAlbModel);
+    Lg("  uwake30 (2.0): %s's row: the GPU's ID 0x%08lX%s%s", gAlbModel, gAlbVD,
+       row == 0 ? ", as 1.1" : "; the rest as on the PowerBook5,4",
+       gAlbFwOff ? "; uwake31 (2.0d2): the AGP link after each wake with fast writes off" : "");
 #endif
     z = SystemZone();
     gSysLo = (unsigned long)z;
@@ -4487,12 +4935,15 @@ static void AlbInstall(Boolean atHook)
     cb  = AlbCbLaunch();
     if (gpu) AlbAgpLaunch();
     else { memset(&gAgp, 0, sizeof(gAgp)); gAgp.lWhy = kAwNoAgp; LnText("  !! uwake28 AGP: no GPU: the AGP link will not be touched"); }
+    if (gpu && gAlbFwOff && !atHook) AgpFwOffNow(&gAgp, gAlbName);    /* uwake32 (2.0d3): from the start, at the
+                                                                         first pass only */
     gAlbOn = true;
-    Lg("=== uwake28 AlBook armed: usb@1A's bit %s; the GPU's config %s; the CardBus bridge's %s; the AGP link %s",
+    Lg("=== uwake28 %s armed: usb@1A's bit %s; the GPU's config %s; the CardBus bridge's %s; the AGP link %s", gAlbName,
        gAlbUsbOk ? "clear" : "!! NOT clear (the sleep may hang, as run 13's)",
        !gpu ? "!! NOT saved" : gAlbLate ? "saved (put back at the late look if it comes back reset)" :
        "saved (put back at the restore handler if it comes back reset: the fallback)",
-       cb ? "saved (put back at the restore handler)" : "not saved", gAgp.lOk ? "put back after each wake" : "!! NOT touched");
+       cb ? "saved (put back at the restore handler)" : gCbNone ? "none here" : "not saved",
+       gAgp.lOk ? "put back after each wake" : "!! NOT touched");
     LogFlush();
 }
 
@@ -4508,7 +4959,7 @@ static void AlbAtSleep(void)
     AlbUsbAtSleep();
     gAlbSleeps++;
     strcpy(g, "not saved");
-    strcpy(c, "not saved");
+    strcpy(c, gCbNone ? "none here" : "not saved");
     if (gGpuFound) {
         gGpuHdrBErr = GpuHdrRead(gGpuHdrB);
         gGpuHdrBOk  = (gGpuHdrBErr == noErr && gGpuHdrB[0] == gGpuIdL);
@@ -4526,8 +4977,9 @@ static void AlbAtSleep(void)
         else snprintf(c, sizeof c, "!! NOT read whole (error %d, gate 0x%02X): L will be put back", (int)gCbSrcBErr,
                       (unsigned int)*(volatile unsigned char *)((unsigned long)b + 2));
     }
-    Lg("  uwake28 AlBook at this sleep (#%lu): the GPU's header B %s; the CardBus bridge's words B %s",
+    Lg("  uwake28 %s at this sleep (#%lu): the GPU's header B %s; the CardBus bridge's words B %s", gAlbName,
        (unsigned long)gAlbSleeps, g, c);
+    if (gAlbFwOff && gAgp.lOk) AgpAtSleepLog(&gAgp, gAlbName, (unsigned long)gAlbSleeps);   /* uwake32 (2.0d3) */
     LogFlush();
 }
 
@@ -4595,8 +5047,8 @@ static void AlbAfterWake(void)
     if (!gAlbOn || gAlbWakeN == gAlbWakeLogged) return;
     gAlbWakeLogged = gAlbWakeN;
     Lg("");
-    Lg("=== uwake28 AlBook, wake %lu: what our handlers found and did (the restore handler; the enable handler, if it "
-       "looked again; the late look, if in place)", (unsigned long)gAlbWakeN);
+    Lg("=== uwake28 %s, wake %lu: what our handlers found and did (the restore handler; the enable handler, if it "
+       "looked again; the late look, if in place)", gAlbName, (unsigned long)gAlbWakeN);
 #ifdef UWAKE_QTEST_ALB
     if (gGpuResetTest) Lg("  uwake28 QEMU test: the VGA's config zeroed at the restore handler, before any look at it: %d "
                           "of 10 words written, first error %d", (int)gResetTestN, (int)gResetTestErr);
@@ -4618,19 +5070,11 @@ static void AlbAfterWake(void)
                         : "  !! uwake28 GPU: the restore handler never reached it this wake");
     if (gCbFound && !gCbSeen[0])   LnText("  !! uwake28 CardBus: the restore handler never reached it this wake");
     /* 4: as Sleep Trace's TwoAfterWake, the AGP link alone (2.3). */
-    if (!gGpuFound) {
-        LnText("  uwake28 the AGP link: not touched (no GPU)");
-    } else if (!LogSync()) {
-        LnText("  !! uwake28: the log could not be put on the disk: the AGP link not read or touched");
-        gAgp.did = gAgp.undid = 0;
-        gAgp.st = kTsNoLog;
-    } else {
-        AgpPutBack(&gAgp);
-        AgpLog(&gAgp);
-    }
-    Lg("=== uwake28 AlBook, wake %lu: the GPU %s, the CardBus bridge %s, the AGP link %s", (unsigned long)gAlbWakeN,
+    if (!gGpuFound) LnText("  uwake28 the AGP link: not touched (no GPU)");
+    else            AgpAfterWake();                    /* (uwake29: one copy, for this and the other Macs) */
+    Lg("=== uwake28 %s, wake %lu: the GPU %s, the CardBus bridge %s, the AGP link %s", gAlbName, (unsigned long)gAlbWakeN,
        !gGpuFound ? "not saved" : gDone ? "as needed" : "!! NOT put back",
-       !gCbFound ? "not saved" : cDone ? "as needed" : "!! NOT put back",
+       !gCbFound ? (gCbNone ? "none here" : "not saved") : cDone ? "as needed" : "!! NOT put back",
        !gGpuFound ? "not touched" : gAgp.st == kTsDone ? "PUT BACK" : gAgp.st == kTsEqual ? "as at launch" : "!! NOT put back");
     LogFlush();
 }
@@ -4682,7 +5126,7 @@ static OSStatus RestoreHandler(UInt32 message, void *param, UInt32 refCon, RegEn
             if ((n->outcome == kOutRestored || n->outcome == kOutIntact) && n->ohci) RestoreOhci(n);
             KwWake(n);                                         /* uwake11: what woke it (reads only) */
         }
-        AlbWake(0);                        /* uwake28: a PowerBook5,4's GPU and CardBus bridge (nothing elsewhere) */
+        AlbWake(0);                        /* uwake28: a kAlbRows laptop's GPU and CardBus bridge (nothing elsewhere) */
         gKwHold = false;
         gWakeN++;
         RecStart();
@@ -4734,7 +5178,7 @@ static OSStatus EnableHandler(UInt32 message, void *param, UInt32 refCon, RegEnt
     }
 }
 
-/* uwake28 (1.1): the late look, "uwak-gpu" (priority 2199), added at the first pass on a PowerBook5,4 only. The wake
+/* uwake28 (1.1): the late look, "uwak-gpu" (priority 2199), added at the first pass on a kAlbRows laptop only. The wake
  * round calls it after uni-north-agp and right before the first display driver: where Sleep Trace put the GPU back.
  * THE WAKE'S DEVICE LOOP (audit-levels.py's root). It never refuses a sleep. */
 static OSStatus GpuLateHandler(UInt32 message, void *param, UInt32 refCon, RegEntryID *regEntryID)
@@ -6056,6 +6500,11 @@ static void QSimCycleA(void)               /* a sleep's worth of register loss o
            !n->ehci ? "not an EHCI" : n->ehWake.ok ? "read" : "not read", (int)n->ewWhy, m1, m2, n->ewCmd, n->ewSts);
     }
     AlbWake(0);                                                    /* uwake28: where the restore handler runs it */
+#ifdef UWAKE_QTEST_AGP
+    QaWake();                                                      /* uwake29: AGP off, as OS 9's AGP driver leaves it */
+    Lg("    uwake29 QEMU test: the stand-in AGP link as a wake leaves it: GPU 0x%08lX, bridge 0x%08lX, GART_CTRL 0x%08lX",
+       gQaGpu, gQaBr, gQaGart);
+#endif
     gWakeN++; RecStart(); Ev(0xFF, kEvRestore, 0, gWakeN); gCell3 = 0x80;
     for (i = 0; i < gNecN; i++) {                                  /* Apple's level 0 (0x6468..0x6598): it runs for
                                                                       EVERY function, restored by us or kept (uwake10) */
@@ -6660,7 +7109,7 @@ static SInt16 UwSleepNetHook(SInt16 type)
 #ifdef UWAKE_MODE_A
     {
         SInt16 r = SnhDecide(*(volatile SInt16 *)(gSnhG + kSnhRawType));
-        if (r == 0) AlbAtSleep();                /* uwake28: a PowerBook5,4's B, for a sleep that goes ahead */
+        if (r == 0) AlbAtSleep();                /* uwake28: a kAlbRows laptop's B, for a sleep that goes ahead */
         return r;
     }
 #else
@@ -7167,13 +7616,19 @@ static void ClkInstall(void)                   /* TASK LEVEL, once, from the fir
 }
 
 /* ---- uwake15: the request recorder's task-level side: install the patch, name the posters, log the window ---- */
-static Boolean gSpyTried;
 static UInt32  gSpyWinSince;
 static UInt32 SpySysLim(UInt32 *base);         /* (below) */
-static void SpyInstall(void)                   /* TASK LEVEL, once, from the first pass */
+/* ★ uwake36: ONLY AT THE INSTALL, never from a pass. Once the Process Manager runs, a trap patch belongs to the program
+   that is CURRENT when it is set: the Process Manager takes it out of the trap table whenever another program gets the
+   processor, and puts it back with its own. 1.0 to 1.1 set this one in the first pass, so uwake21's rule held only while
+   that one program, normally the Finder, was current. The PowerBook5,4 showed it: with SimpleText in front, a test
+   extension's silent request every second held off idle sleep for 22 minutes. At kInitialize no program runs yet, and a
+   patch set then stays for all of them [measured in QEMU: _NMInstall's entry in the trap table with either program in
+   front, set both ways]. Until ClkInstall and ActInstall have run (the first pass) the patch counts requests and passes
+   them on, no more: gClk is NULL and ActHook is not in. */
+static void SpyInstall(void)                   /* TASK LEVEL, once, at the install (kInitialize, at start-up) */
 {
     UniversalProcPtr o;
-    gSpyTried = true;
     o = NGetTrapAddress(0xA05E, OSTrap);                           /* _NMInstall */
     if (o == NULL) { Lg("!! uwake15: _NMInstall's address read NULL: requests are not recorded"); return; }
     gSpyOrig = o;
@@ -7184,8 +7639,9 @@ static void SpyInstall(void)                   /* TASK LEVEL, once, from the fir
     NSetTrapAddress((UniversalProcPtr)&gSpyRD, 0xA05E, OSTrap);
     {
         UInt32 sz, lim = SpySysLim(&sz);
-        Lg("  uwake15: _NMInstall patched (the one it replaced: %08lX): every Notification Manager request on this Mac is "
-           "recorded by its owner, and the requests that move Mac OS's system clock are named (system heap %08lX to %08lX)",
+        Lg("  uwake15: _NMInstall patched at start-up, for every program (uwake36; the one it replaced: %08lX): every "
+           "Notification Manager request on this Mac is recorded by its owner, and the requests that move Mac OS's system "
+           "clock are named (system heap %08lX to %08lX)",
            (unsigned long)o, (unsigned long)sz, (unsigned long)lim);
     }
 }
@@ -7706,11 +8162,10 @@ static const char *NmWork(UInt32 t)            /* TASK LEVEL: what the pass stil
     if (!gDupChecked) return "the check for a second copy";
     if (!gSnhTried) return "the put-away hook";
     if (!gClkTried) return "the activity clocks";
-    if (!gSpyTried) return "the request recorder";
     if (!gActTried) return "the activity hook";
     if (!gMapDone) return "the memory map";
 #ifdef UWAKE_MODE_A
-    if (gInstalled && !gAlbTried) return "the AlBook's pieces";
+    if (gInstalled && !gAlbTried) return "the laptops' pieces";
 #endif
 #ifdef UWAKE_PAINT
     if (!gScr.ok && t - gBootTicks < 120UL * 60UL) return "the screen";
@@ -7904,7 +8359,7 @@ static pascal void NmPass(NMRecPtr nm)
 #endif
         if (gInstalled && !gSnhTried) SnhInstall();              /* the put-away before sleep (servers + USB volumes) */
         if (gInstalled && !gClkTried) ClkInstall();              /* uwake14: Mac OS's activity clocks, watched */
-        if (gInstalled && !gSpyTried) SpyInstall();              /* uwake15: every Notification Manager request, recorded */
+        /* (uwake15's _NMInstall patch is NOT set here: uwake36, SpyInstall. No trap may be patched from a pass) */
         if (!gDupChecked) DupCheck();                            /* a second copy (an old file name) stood down? */
         if (gInstalled && !gMapDone) MapMemory();                /* uwake7: the memory map, once, before any wake */
         if (gInstalled && !gActTried) {                          /* uwake16: every activity report, by who (after */
@@ -7914,7 +8369,7 @@ static pascal void NmPass(NMRecPtr nm)
             ActFileTest();
         }
 #ifdef UWAKE_MODE_A
-        if (gInstalled && !gAlbTried) AlbInstall(false);         /* uwake28: a PowerBook5,4's pieces (one line elsewhere) */
+        if (gInstalled && !gAlbTried) AlbInstall(false);         /* uwake28: a kAlbRows laptop's pieces (one line elsewhere) */
 #endif
         if (gWakeN != gWakeLogged) {      /* a wake not yet reported: when the recorder ends, or if it never does */
             Boolean write = false; const char *why = NULL;
@@ -7922,7 +8377,8 @@ static pascal void NmPass(NMRecPtr nm)
                 gNmWakeSeen = gWakeN; gNmWakeTicks = t; gNmPassesSeen = gRecPasses; gNmStall = 0;
 #ifdef UWAKE_MODE_A
                 KwLogEarly();             /* uwake11: what woke it, on disk at once */
-                AlbAfterWake();           /* uwake28: the AlBook's wake records, then its AGP link (PowerBook5,4 only) */
+                AlbAfterWake();           /* uwake28: the laptop's wake records, then its AGP link (kAlbRows only) */
+                AgpOtherAfterWake();      /* uwake29: the AGP link of another Mac with an R3xx card on Apple's bridge */
 #endif
                 ActLogRawPending();       /* uwake17: the quiet window's routes in detail, at once too */
             }
@@ -8138,7 +8594,7 @@ static Boolean InstallModeA(void)        /* TASK LEVEL (kInitialize) */
     return true;
 }
 
-/* uwake28 (1.1), TASK LEVEL (AlbInstall: the first pass, on a PowerBook5,4 only): the late look, added as the two
+/* uwake28 (1.1), TASK LEVEL (AlbInstall: the first pass, on a kAlbRows laptop only): the late look, added as the two
  * above. Its place is checked in the list afterwards (AlbOrder). */
 static RegEntryID gNodeLate;
 static OSStatus AlbLateInstall(UInt32 prio)
@@ -8274,9 +8730,13 @@ static void InstallHandlers(void)          /* TASK LEVEL (kInitialize, at boot) 
     if (!InstallPbMode()) { LogFlush(); return; }
 #endif
     gInstalled = true;
+#ifdef UWAKE_MODE_A
+    SaFwGestalt();                        /* uwake35 (2.0): the iBook's row, before any game can make a 3D context */
+#endif
     gHbUPP = NewTimerUPP(HeartbeatTask);
     if (gHbUPP) { memset(&gHbTask, 0, sizeof gHbTask); gHbTask.tmAddr = gHbUPP; InsXTime((QElemPtr)&gHbTask); PrimeTime((QElemPtr)&gHbTask, 250); }
     Lg("Time Manager heartbeat: %s", gHbUPP ? "on" : "FAILED");
+    SpyInstall();                         /* uwake36: the _NMInstall patch, while no program runs yet: for every one */
     Lg("uwake14: the task-level pass (a Notification Manager request) now runs only while it has work: Mac OS counts every "
        "request as system activity, and a pass that never stopped kept the Mac from ever taking an idle sleep.");
     ArmNM();
